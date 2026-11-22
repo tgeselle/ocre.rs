@@ -31,6 +31,7 @@ mod starter;
 mod stats;
 mod template;
 mod testing;
+mod wasm_bindgen;
 mod wizard;
 
 use std::{path::PathBuf, process::ExitCode};

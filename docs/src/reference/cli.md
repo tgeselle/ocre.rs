@@ -865,6 +865,8 @@ Steps:
 4. Applies local migrations, like `ocre migrate` (through the app's wrangler).
 5. Runs `cf dev --port <PORT>`. cf delegates the build and the local server to the app's wrangler, which runs the `build.command` of `wrangler.config.ts`; `ocre dev` sets `OCRE_BUILD=--dev`, so `worker-build` makes an unoptimized build, much faster to compile than the `--release` build of deploys. The first build compiles every dependency (about a minute); later ones are incremental. Local D1, R2, KV, Queues and Durable Objects are simulated under `.wrangler/state`, the same state the local database commands use, and `.dev.vars` provides the local secrets.
 
+Every command that builds the app (`ocre dev`, `ocre deploy`, `ocre test --e2e`) hands `worker-build` the wasm-bindgen CLI of the version in the app's `Cargo.lock`, kept by Ocre under the user's cache directory (`~/Library/Caches/ocre/wasm-bindgen/<version>-<target>/` on macOS, `$XDG_CACHE_HOME` or `~/.cache` elsewhere) and named in `WASM_BINDGEN_BIN`; the build output then says `Using custom Wasm Bindgen from WASM_BINDGEN_BIN`. Left to itself, `worker-build` keeps a single version for the whole machine and deletes the others when it downloads one, so two apps on different `wasm-bindgen` versions building at the same time removed each other's CLI in the middle of a build (`Error: Running the wasm-bindgen CLI ... No such file or directory`). A `WASM_BINDGEN_BIN` you set yourself is kept, and when the download fails the build goes on with `worker-build`'s own cache.
+
 Abridged output of a run on a new blog app (the lines come from wrangler, which cf runs):
 
 ```sh

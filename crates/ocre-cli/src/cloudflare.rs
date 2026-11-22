@@ -380,9 +380,14 @@ impl<'a> Cloudflare<'a> {
     }
 
     /// Runs cf with its stdout routed by `echo`, and returns that stdout.
+    /// `dev` and `deploy` build the app: they get its own wasm-bindgen CLI
+    /// (src/wasm_bindgen.rs).
     pub fn run(&self, args: &[&str]) -> Result<String, CliError> {
         let mut command = self.command();
         command.args(args);
+        if matches!(args.first(), Some(&("dev" | "deploy"))) {
+            crate::wasm_bindgen::pin(&mut command, self.root);
+        }
         run(command, &format!("cf {}", args.join(" ")), self.echo)
     }
 
@@ -624,6 +629,7 @@ impl<'a> LocalD1<'a> {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::wasm_bindgen::pin(&mut command, &self.project.root);
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         command.spawn().map_err(|err| missing("wrangler", err))
