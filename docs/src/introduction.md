@@ -5,14 +5,14 @@ Ocre is a Rails-like Rust web framework for Cloudflare Workers, designed to run 
 An Ocre app is one Worker compiled to WebAssembly. It stores data in D1 (SQLite), renders HTML with [askama](https://docs.rs/askama) templates and [htmx](https://htmx.org), or serves JSON (and optionally GraphQL). Everything it uses is on Cloudflare's free plan: Workers, D1, Queues (background jobs), Cron Triggers, R2 (files), Durable Objects (WebSockets), KV (cache) and Email Routing.
 
 ```sh
-cargo install --git https://github.com/tgeselle/ocre.rs ocre-cli
+cargo install ocre-cli
 ocre new qa --starter qa --yes
 cd qa
 ocre dev        # http://localhost:8787: a live Q&A app
 ocre deploy     # https://qa.<your-subdomain>.workers.dev
 ```
 
-Status: early. The APIs described here are the ones in the repository's `main` branch; there is no stable release yet.
+Ocre **1.0** follows SemVer. For apps upgrading from `0.3` or from `wrangler.toml`, see [Upgrading](guides/upgrading.md).
 
 ## How these docs are organized
 

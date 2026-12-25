@@ -1538,7 +1538,7 @@ D1 can keep read-only copies of a database near the Workers that use it ([read r
 D1_REPLICAS: bindings.text("on"),
 ```
 
-Then every request served by `ocre::serve` uses one session per database: a `GET` or `HEAD` may start on any replica, other methods start on the primary, and later queries of the request see the earlier ones. After a request that wrote, the response sets `ocre_d1_<binding>` (HttpOnly, 5 minutes) with the session's bookmark, and the visitor's next requests resume from it, so the page shown after a form has the new row. Read-only responses set no cookie and stay cacheable. Jobs, crons and email handlers query the primary. Nothing changes in the models: `ctx.db()` returns the session. See [`ocre::replicas`](/api/ocre/replicas/index.html).
+Then every request served by `ocre::serve` uses one session per database: a `GET` or `HEAD` may start on any replica, other methods start on the primary, and later queries of the request see the earlier ones. After a request that wrote, the response sets `_d1_<binding>` (HttpOnly, 5 minutes) with the session's bookmark, and the visitor's next requests resume from it, so the page shown after a form has the new row. Read-only responses set no cookie and stay cacheable. Jobs, crons and email handlers query the primary. Nothing changes in the models: `ctx.db()` returns the session. See [`ocre::replicas`](/api/ocre/replicas/index.html).
 
 ## Form objects and plain structs
 

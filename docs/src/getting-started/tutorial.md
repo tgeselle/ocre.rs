@@ -4,7 +4,7 @@ This tutorial builds a live Q&A app with Ocre, step by step: hosts sign up and c
 
 ## Before you start
 
-- The tools from [Installation](installation.md): Rust through rustup with the `wasm32-unknown-unknown` target, Node.js 22 or newer, and the `ocre` CLI (`ocre --version` prints `ocre 0.2.0`).
+- The tools from [Installation](installation.md): Rust through rustup with the `wasm32-unknown-unknown` target, Node.js 22 or newer, and the `ocre` CLI (`ocre --version` prints `ocre 1.0.0`).
 - About 30 minutes. Nothing here needs a Cloudflare account until [Deploy](#deploy); the whole app runs locally.
 - `curl`, to follow along from a terminal, and a browser for the live part: every page is a normal HTML page at `http://localhost:8787`.
 

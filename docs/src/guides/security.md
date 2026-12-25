@@ -41,7 +41,7 @@ The session is a cookie, like Rails' default cookie store: no D1 rows, no KV ope
 
 - **Encrypted and authenticated.** The cookie value is JSON encrypted with AES-256-GCM, with a key derived from `SECRET_KEY_BASE`. Clients can neither read nor change it. A cookie that does not decrypt (tampered, truncated, or encrypted with a key that is neither `SECRET_KEY_BASE` nor listed in `SECRET_KEY_BASE_PREVIOUS`) is ignored: the request starts with an empty session, no error.
 - **4 KB at most.** Browsers drop cookies over 4096 bytes (name, value and attributes). When a change would make the cookie larger, the response is a 500 and the log says `the session cookie would be <n> bytes; browsers drop cookies over 4096. Fix: store ids in the session, not records`. Store ids and short strings, never records, and never secrets such as tokens or passwords.
-- **Cookie flags.** The cookie is `_ocre_session`, `Path=/`, `HttpOnly` (JavaScript cannot read it), `SameSite=Lax`, and `Secure` when the request came over HTTPS (always on `*.workers.dev`; not on `http://localhost`). By default it has no `Max-Age`: it lasts until the browser session ends or the app clears it; `session.remember_for(seconds)` makes it persistent (see [Expiry and remember me](#expiry-and-remember-me)).
+- **Cookie flags and custom name.** The cookie defaults to `_ocre_session`, `Path=/`, `HttpOnly` (JavaScript cannot read it), `SameSite=Lax`, and `Secure` when the request came over HTTPS (always on `*.workers.dev`; not on `http://localhost`). Set the `SESSION_COOKIE` Worker variable (or `ServeOptions::session_cookie` via `ocre::serve_with`) to use an app-specific name such as `app_session` or `__Host-session` without leaving a framework identifier in HTTP headers. By default it has no `Max-Age`: it lasts until the browser session ends or the app clears it; `session.remember_for(seconds)` makes it persistent (see [Expiry and remember me](#expiry-and-remember-me)).
 - **Clearing.** When the session becomes empty, the cookie is deleted (`Max-Age=0`).
 
 ### Store a value in the session
@@ -236,7 +236,7 @@ Forms need no token. Instead, Ocre checks where each request comes from, the che
 4. Older browsers that send only `Origin`: it must match the `Host` header, else the request is refused.
 5. A request with neither header passes: it does not come from a web page, so it cannot carry a victim's cookies by accident (curl, server-to-server calls, mobile apps).
 
-A refused request never reaches the handler. It gets a plain-text 403:
+A refused request never reaches the handler. In `ocre dev` (debug builds), it gets a plain-text 403 naming the reason; in production (release builds), it answers plain `"Forbidden"` without leaking internal configuration and logs the reason at `warn`:
 
 ```sh
 curl -si -X POST http://localhost:8787/preferences -H 'Sec-Fetch-Site: cross-site' -d theme=dark
@@ -547,10 +547,14 @@ Past three requests a minute from the same address, `POST /feedback` gets the 42
 
 ## HTTPS and HSTS
 
-Workers are reached over HTTPS: `*.workers.dev` and custom domains get certificates from Cloudflare. On HTTPS requests Ocre adds `Strict-Transport-Security: max-age=63072000` (two years) and marks the session cookie `Secure`. What Rails' `force_ssl` does beyond that is configured outside the app or by hand:
+Workers are reached over HTTPS: `*.workers.dev` and custom domains get certificates from Cloudflare. On HTTPS requests Ocre adds `Strict-Transport-Security: max-age=63072000` (two years) and marks the session cookie `Secure`.
 
-- **Redirect HTTP to HTTPS**: on a custom domain, turn on Always Use HTTPS in the Cloudflare dashboard (SSL/TLS > Edge Certificates); Cloudflare then redirects before the Worker runs.
+- **Redirect HTTP to HTTPS**: on a custom domain, turn on Always Use HTTPS in the Cloudflare dashboard (SSL/TLS > Edge Certificates) so Cloudflare redirects before the Worker runs. If you also want an application-level redirect layer (skipping `/up` and localhost, active in release builds only), add `.layer(axum::middleware::from_fn(ocre::security::redirect_https))` to `routes()`.
 - **Other HSTS options** (`includeSubDomains`, `preload`): set the header yourself, in a handler or a layer in `src/lib.rs`; a header set by the app wins over Ocre's.
+
+## Rate-limit IP bucketing
+
+`ocre::security::ip_key(ip)` normalizes client IPs for rate limiting: IPv4-mapped IPv6 addresses collapse to IPv4, and IPv6 addresses bucket by `/64` prefix so a single residential connection cannot rotate addresses inside its `/64` block to bypass a limit.
 
 ## Files: downloads and uploads
 

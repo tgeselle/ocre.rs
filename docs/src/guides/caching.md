@@ -1,6 +1,6 @@
 # Caching
 
-Ocre has opt-in caching tools chosen for the Workers free plan: `ocre::cache` keeps slow or costly results (JSON values or rendered HTML fragments) in Workers KV, every request remembers its own `SELECT` results and KV reads, and `CacheControl`, `ETag` and `Conditional` let browsers reuse pages with `304 Not Modified` answers. This page shows them, the KV write budget that limits the first, and why Ocre does not wrap Cloudflare's own page caches.
+Ocre has opt-in caching tools chosen for the Workers free plan: `ocre::cache` keeps slow or costly results (JSON values or rendered HTML fragments) in Workers KV, `ocre::cache::edge_fetch` caches public responses in Cloudflare's edge cache (`caches.default`) on custom domains, every request remembers its own `SELECT` results and KV reads, and `CacheControl`, `CdnCacheControl`, `ETag` and `Conditional` let browsers and CDNs reuse pages cheaply. This page shows each tool, the KV write budget, and how edge caching works on custom domains versus `workers.dev`.
 
 ## Before you start
 
@@ -10,12 +10,12 @@ Ocre has opt-in caching tools chosen for the Workers free plan: `ocre::cache` ke
 
 ## Which tool
 
-| | KV values (`ocre::cache::fetch`) | HTTP (`CacheControl`, `ETag`, `Conditional`) |
-|---|---|---|
-| Saves | Slow or costly work: D1 aggregates over many rows, third-party API calls | Rendering and bandwidth: `304 Not Modified` without a body |
-| Where the copy lives | Workers KV, global, eventually consistent (up to 60 s) | The browser (and Cloudflare with Workers Cache, below) |
-| Free plan (September 2026) | 100,000 reads and **1,000 writes** a day, 1 GB stored ([KV limits](https://developers.cloudflare.com/kv/platform/limits/)) | Free: no KV or D1 operation |
-| Setup | `ocre g cache` | None |
+| | KV values (`ocre::cache::fetch`) | Edge cache (`ocre::cache::edge_fetch`) | HTTP (`CacheControl`, `CdnCacheControl`, `ETag`, `Conditional`) |
+|---|---|---|---|
+| Saves | Slow or costly work: D1 aggregates over many rows, third-party API calls | D1, KV and rendering CPU for public pages on custom domains | Rendering and bandwidth: `304 Not Modified` without a body, CDN reuse |
+| Where the copy lives | Workers KV, global, eventually consistent (up to 60 s) | Cloudflare edge cache (`caches.default`), local to each data center (no-op on `*.workers.dev`) | The browser and Cloudflare CDN |
+| Free plan | 100,000 reads and **1,000 writes** a day, 1 GB stored ([KV limits](https://developers.cloudflare.com/kv/platform/limits/)) | Free (no KV/D1 quota; counts as 1 Worker request per call) | Free: no KV or D1 operation |
+| Setup | `ocre g cache` | Custom domain (`ocre domains add ...`) | None |
 
 ## Setting up the KV cache
 
@@ -375,24 +375,76 @@ The same `If-None-Match` with `Accept-Language: fr` gets `200 OK` (the locale is
 
 `CacheControl` is a response part: return it in a tuple, `(CacheControl::public(Duration::from_secs(300)), Html(page))`, or pass it to `fresh_when`.
 
-| Constructor | Header | Use for |
+| Constructor / modifier | Header | Use for |
 |---|---|---|
 | `CacheControl::no_store()` | `no-store` | Secrets, one-time tokens |
 | `CacheControl::no_cache()` | `private, no-cache` | Per-visitor pages, with an `ETag`: the browser keeps a copy and asks every time |
 | `CacheControl::private(ttl)` | `private, max-age=N` | Per-visitor data that may be stale for N seconds without asking |
 | `CacheControl::public(ttl)` | `public, max-age=N` | Responses identical for every visitor |
+| `.s_maxage(ttl)` | adds `s-maxage=N` | Shared CDN cache TTL independent from browser `max-age` (public only) |
 | `.stale_while_revalidate(window)` | adds `stale-while-revalidate=N` | After `max-age`, serve the old copy while fetching a new one (ignored by `no_store` and `no_cache`) |
+| `.stale_if_error(window)` | adds `stale-if-error=N` | Serve a stale copy if the origin returns a 5xx error (ignored by `no_store` and `no_cache`) |
+| `.must_revalidate()` | adds `must-revalidate` | Never serve a stale entry without revalidating once expired |
+| `.immutable()` | adds `immutable` | Fingerprinted responses that never change at this URL |
+| `.for_cdn()` | `CDN-Cache-Control: ...` | Emit a separate `CDN-Cache-Control` header (`CdnCacheControl`) read only by Cloudflare/CDNs, leaving browser `Cache-Control` short |
 
 Use `public` only for responses that are the same for everyone: no session data, no flash, and the locale in the path rather than taken from a cookie or `Accept-Language`.
 
-## Serving pages without running the Worker
+## CDN headers and custom-domain edge cache
 
-Two Cloudflare caches can answer requests before the Worker runs. Ocre wraps neither; here is why, as of September 2026:
+When your Worker sits behind a custom domain (`ocre domains add example.com`), two techniques cut D1 and CPU usage dramatically without spending KV writes or turning on Workers Cache:
 
-- The [Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) (`caches.default`) only works on custom domains: on `*.workers.dev`, where Ocre apps deploy by default, `put` does nothing. It is also local to one data center, and the Worker still runs (and counts) for every request.
-- [Workers Cache](https://developers.cloudflare.com/workers/cache/) (`cache: { enabled: true }` in `worker` of `cloudflare.config.ts`) works on `workers.dev` too and serves `CacheControl::public(..)` responses from Cloudflare's tiered cache: hits use no CPU. But on the free plan every hit still counts toward the 100,000 requests a day, and turning it on also counts requests for static assets in `public/`, which are otherwise free ([pricing](https://developers.cloudflare.com/workers/cache/#pricing)). Its cache key ignores cookies and `Accept-Language`, so only mark responses `public` when they are the same for every visitor; responses with `Set-Cookie` are never stored.
+1. **Separate browser and CDN TTLs** with `s_maxage` or `.for_cdn()` (`CDN-Cache-Control`): browsers revalidate quickly (`max-age=60`) while Cloudflare caches at the edge longer (`s-maxage=3600`, `stale-while-revalidate=600`, `stale-if-error=86400`).
+2. **`ocre::cache::edge_fetch(&ctx, url, ttl, compute)`** caches full `axum::response::Response` values in Cloudflare's per-PoP edge cache (`caches.default`) using `url` as the cache key. On `*.workers.dev` (where Cloudflare's Cache API ignores `put`), `edge_fetch` is a safe no-op that simply runs `compute` without error. It also respects `CACHE_STORE=null`, never caches non-200 responses, responses carrying `Set-Cookie`, `Cache-Control: private`/`no-store`, or `Vary: *`, and skips `caches.default` entirely for static files in `public/`.
 
-For most free-plan apps, `no_cache` pages with an `ETag` (cheap 304s) and KV values for the expensive parts are the better trade.
+```rust,check
+// src/public_feed.rs
+use std::time::Duration;
+
+use axum::{
+    Router,
+    extract::State,
+    http::Uri,
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use ocre::{
+    Ctx, Result,
+    cache::{self, CacheControl},
+};
+
+pub fn routes() -> Router<Ctx> {
+    Router::new()
+        .route("/feed", get(feed))
+        .route("/feed/purge", post(purge))
+}
+
+async fn feed(State(ctx): State<Ctx>, uri: Uri) -> Result<Response> {
+    let browser = CacheControl::public(Duration::from_secs(60))
+        .s_maxage(Duration::from_secs(3600))
+        .stale_while_revalidate(Duration::from_secs(300))
+        .stale_if_error(Duration::from_secs(86_400));
+    let cdn = CacheControl::public(Duration::from_secs(3600)).for_cdn();
+    let key_url = ocre::url(&ctx, uri.path())?;
+    cache::edge_fetch(&ctx, &key_url, || async {
+        let html = "<h1>Public feed</h1>".to_owned();
+        Ok((browser, cdn, Html(html)).into_response())
+    })
+    .await
+}
+
+async fn purge(State(ctx): State<Ctx>) -> Result<&'static str> {
+    let key_url = ocre::url(&ctx, "/feed")?;
+    cache::edge_delete(&ctx, &key_url).await?;
+    Ok("purged")
+}
+```
+
+### Why Workers Static Assets beats Workers Cache on the free plan
+
+- **Static pre-rendering (`public/`)** answers requests **before** the Worker runs: **0** Worker requests and **0 ms** CPU, unlimited on the free plan. For content/SEO pages that change on deploy, prefer [`ocre g prerender`](assets.md#static-pre-rendering-hybrid-ssg-ssr) over runtime caching.
+- **Custom-domain `edge_fetch`** caches dynamic responses in `caches.default` per data center with 0 KV/D1 ops, while leaving `public/` static assets completely untouched and free (each call still counts as 1 Worker request).
+- **Workers Cache** (`cache: { enabled: true }` in `worker` of `cloudflare.config.ts`) works on `workers.dev` too, but on the free plan every cache hit counts toward the 100,000 daily Worker requests — **and** turning it on starts counting requests for static assets in `public/`, which are otherwise free ([pricing](https://developers.cloudflare.com/workers/cache/#pricing)). Keep it off on free-plan apps with static assets.
 
 ## Coming from Rails
 

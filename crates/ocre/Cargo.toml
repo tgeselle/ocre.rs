@@ -1,6 +1,6 @@
 [package]
 name = "ocre"
-version = "0.3.1"
+version = "1.0.0"
 description = "Rails-like Rust web framework for Cloudflare Workers, deployable on the free plan."
 edition.workspace = true
 license.workspace = true
@@ -18,7 +18,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 # `queue`: background jobs (`ocre::jobs`) on Cloudflare Queues.
 worker = { workspace = true, features = ["queue"] }
-axum.workspace = true
+axum = { workspace = true, features = ["matched-path"] }
 askama = { workspace = true, optional = true }
 serde.workspace = true
 wasm-bindgen.workspace = true

@@ -127,11 +127,12 @@ What each generator inserts, for an app named `docs-app` (most come with a comme
 | `worker.observability` | `{ enabled: true }` | [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/): each request (method, URL, status, CPU time) and each line the Worker logs, including Ocre's `[ocre]` error lines, is kept and searchable in the dashboard (Workers & Pages > your Worker > Logs). On the free plan: 200,000 log events a day, kept 3 days; above that, events are sampled, never billed (September 2026). Remove it or set `enabled: false` to keep only live logs. Ocre reads nothing from it. See [Deployment](../guides/deployment.md#logs). |
 | `worker.assets` | absent | `{ notFoundHandling: "single-page-application" }` for a single-page app. The directory itself is set in `wrangler.config.ts`. |
 
-### env: DB (D1)
+### env: DB (D1, optional)
 
-`DB: bindings.d1({ name: "docs-app" }),`, written by `ocre new`.
+`DB: bindings.d1({ name: "docs-app" }),`, written by `ocre new` unless `--no-db` is passed.
 
 - The key must be `DB`: `ctx.db()` looks the binding up by this name, and every `ocre` database command looks for it.
+- Apps created with `ocre new <name> --no-db` omit `DB` and `migrations/`; `ocre dev`, `ocre deploy`, `ocre doctor`, `ocre test --e2e`, and `ocre about` work without a database. Running any database generator (`ocre g model`, `ocre g auth`, `ocre g migration`, etc.) adds `DB` and `worker`'s `d1` feature back automatically.
 - `name` is the database name. `ocre deploy` creates the database on the first deploy when `cf d1 list --name` does not find it; remote commands resolve the name to the database id the same way, so no `id` is needed.
 - Migrations are the numbered SQL files of `migrations/` (cf's default directory; there is no `migrations_dir` key).
 
@@ -543,8 +544,13 @@ See [Email](../guides/email.md).
 
 ### APP_URL
 
-- Kind: variable. Optional; required by `ocre::mail::url`.
-- Value: the app's public base URL (`https://www.example.com`, `http://localhost:8787` in `.dev.vars`), joined to paths for links in emails sent from jobs, where there is no request to read the host from.
+- Kind: variable. Optional; required by `ocre::app_url`, `ocre::url`, and `ocre::mail::url`.
+- Value: the app's public base URL (`https://www.example.com`, `http://localhost:8787` in `.dev.vars`), joined to paths for canonical links, edge cache keys, and emails sent from jobs where there is no request to read the host from.
+
+### SESSION_COOKIE
+
+- Kind: variable. Optional.
+- Value: the name of the encrypted session cookie (default `_ocre_session`). Must be a valid HTTP cookie token (e.g. `app_session`, `__Host-session`). Can also be set in code via `ocre::ServeOptions::session_cookie` with `ocre::serve_with`. See [Sessions, flash and security](../guides/security.md#sessions).
 
 ### LOG_LEVEL
 
@@ -656,7 +662,7 @@ publish = false
 [workspace]
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ocre = { path = "/path/to/ocre/crates/ocre" }
@@ -672,17 +678,19 @@ codegen-units = 1
 opt-level = "z"
 ```
 
-Without `--ocre-path`, the dependency is `ocre = { git = "https://github.com/tgeselle/ocre.rs" }`.
+Without `--ocre-path`, the dependency is `ocre = { version = "1" }`.
 
 ### Ocre features
 
 | Feature | Default | Enables | Turned on by |
 |---|---|---|---|
-| `html` | yes | askama templates, `render`, HTML error pages, the `Htmx` extractor | on in full-stack apps; off in API-only apps (`default-features = false`) |
+| `html` | yes | askama templates, `render`, HTML error pages, the `Htmx` extractor, `prerender::Site::template` | on in full-stack apps; off in API-only apps (`default-features = false`) |
 | `graphql` | no | `ocre::graphql` (async-graphql, GraphiQL) | `ocre g api <Model> ... --graphql`, which also adds the `async-graphql` dependency |
 | `realtime` | no | `ocre::realtime` and the `OcreChannel` Durable Object class | the first `ocre g scaffold <Model> ... --realtime` |
+| `push` | no | `ocre::push` (VAPID ES256 and RFC 8291 Web Push encryption) | `ocre g push` |
+| `testing` | no | `ocre::testing` (`Client`, `FakeServer`, `Log`, `sql`, time travel) | enabled in `[dev-dependencies]` of generated apps (native tests only) |
 
-After both generators, the dependency lines read:
+After `realtime` and `graphql` generators, the dependency lines read:
 
 ```toml
 ocre = { path = "/path/to/ocre/crates/ocre", features = ["realtime", "graphql"] }
@@ -697,7 +705,7 @@ GraphQL adds about 1.1 MB of WebAssembly and 20 to 60 ms of CPU each time a Work
 
 ```toml
 [dependencies]
-ocre = { git = "https://github.com/tgeselle/ocre.rs", default-features = false }
+ocre = { version = "1", default-features = false }
 worker = { version = "0.8.7", features = ["http", "axum", "d1"] }
 axum = { version = "0.8.9", default-features = false, features = ["form", "json", "query"] }
 serde = { version = "1.0", features = ["derive"] }

@@ -29,7 +29,7 @@
 - [Errors, logging and debugging](guides/debugging.md)
 - [Testing an Ocre app](guides/testing.md)
 - [Deployment](guides/deployment.md)
-- [Upgrading from wrangler.toml](guides/upgrading.md)
+- [Upgrading (0.3 to 1.0 & wrangler.toml)](guides/upgrading.md)
 - [Migrating from Postgres](guides/postgres.md)
 
 # Reference

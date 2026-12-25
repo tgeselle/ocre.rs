@@ -8,8 +8,8 @@ handlers, askama templates, migrations); the `ocre` CLI builds, runs and
 deploys it as one Worker. **Documentation: <https://ocre.rs>** (also as
 Markdown for agents: [`llms.txt`](https://ocre.rs/llms.txt)).
 
-Status: early. Apps run with `ocre dev` and in production on the free plan;
-[ROADMAP.md](ROADMAP.md) lists what is missing.
+Ocre **1.0** follows SemVer. See [ROADMAP.md](ROADMAP.md) for the full feature
+inventory against Rails and Loco.
 
 ## Quick start
 
@@ -39,15 +39,15 @@ Everything runs on Cloudflare's free plan:
 
 | | |
 |---|---|
-| [Models and migrations](https://ocre.rs/guides/models.html) | D1 (SQLite), generated model files with plain SQL, `ocre::Query`, forward-only migrations, [validations](https://ocre.rs/guides/validations.html) |
-| [Controllers](https://ocre.rs/guides/controllers.html), [views](https://ocre.rs/guides/views.html), [htmx](https://ocre.rs/guides/htmx.html) | axum handlers, askama templates, `hx-boost`, scaffolds with CRUD pages |
+| [Models and migrations](https://ocre.rs/guides/models.html) | Optional D1 (SQLite) (`--no-db` for stateless apps), generated models with plain SQL, `ocre::Query`, forward-only migrations, [validations](https://ocre.rs/guides/validations.html) |
+| [Controllers](https://ocre.rs/guides/controllers.html), [views](https://ocre.rs/guides/views.html), [htmx](https://ocre.rs/guides/htmx.html), [assets](https://ocre.rs/guides/assets.html) | axum handlers, askama templates, `hx-boost`, scaffolds, build-time static pre-rendering (`ocre g prerender`) into `public/` |
 | [JSON APIs and GraphQL](https://ocre.rs/guides/json-apis.html) | REST from `ocre g api`, opt-in GraphQL; API-only apps with `ocre new --api` |
-| [Authentication](https://ocre.rs/guides/authentication.html), [security](https://ocre.rs/guides/security.html) | Sign-up, login, magic links, OAuth, JWTs and API keys; encrypted cookie sessions, CSRF, CSP |
+| [Authentication](https://ocre.rs/guides/authentication.html), [security](https://ocre.rs/guides/security.html) | Sign-up, login, magic links, OAuth, JWTs and API keys; encrypted cookie sessions (`SESSION_COOKIE`), CSRF, CSP |
 | [Email](https://ocre.rs/guides/email.html) | Mailers, Resend or Cloudflare Email Service, inbound email |
 | [Jobs and schedules](https://ocre.rs/guides/jobs.html) | Cloudflare Queues and Cron Triggers |
 | [Files](https://ocre.rs/guides/files.html) | R2 attachments, direct and resumable multipart uploads |
 | [Realtime](https://ocre.rs/guides/realtime.html) | HTML over WebSockets, one hibernating Durable Object per channel |
-| [Caching](https://ocre.rs/guides/caching.html), [translations](https://ocre.rs/guides/i18n.html) | KV read-through cache, fragment caching, ETags; YAML locales |
+| [Caching](https://ocre.rs/guides/caching.html), [translations](https://ocre.rs/guides/i18n.html) | KV read-through cache, fragment caching, `s-maxage` / `CDN-Cache-Control`, custom-domain edge cache (`edge_fetch`), ETags; YAML locales |
 | [Webhooks](https://ocre.rs/guides/webhooks.html), [web push](https://ocre.rs/guides/push.html) | Signed webhooks, external jobs, push notifications |
 | [Testing](https://ocre.rs/guides/testing.html), [deployment](https://ocre.rs/guides/deployment.html) | Request tests against workerd, `ocre deploy` provisions what the app needs |
 

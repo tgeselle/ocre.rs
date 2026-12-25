@@ -1,6 +1,6 @@
-# Assets: CSS, JavaScript and images
+# Assets and static pre-rendering
 
-Files in an Ocre app's `public/` directory are served by [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/): Cloudflare answers them from its edge before the Worker runs, so they cost no Worker request, no CPU and no free-plan quota. There is no asset pipeline to run: a file in `public/` is deployed as it is by `ocre deploy`, and build tools (Tailwind, esbuild) are optional steps that write into `public/`. This page covers serving, caching, CSS and JavaScript tooling, and single-page apps.
+Files in an Ocre app's `public/` directory are served by [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/): Cloudflare answers them from its edge before the Worker runs, so they cost **0 Worker requests**, **0 ms CPU**, and **0 free-plan quota**. There is no mandatory asset pipeline: static files in `public/` deploy as-is, and `ocre g prerender` / `ocre::prerender::Site` let you pre-render Askama HTML pages, `sitemap.xml`, and `llms.txt` into `public/` at build time alongside dynamic Worker routes (hybrid SSG + SSR). This page covers serving, caching, static pre-rendering, CSS/JS tooling, and single-page apps.
 
 ## Before you start
 
@@ -87,6 +87,88 @@ The generated Content-Security-Policy (`content_security_policy()` in `src/lib.r
 ```ts
 build: { command: 'npx esbuild assets/js/app.js --bundle --minify --outfile=public/js/app.js && cargo install -q "worker-build@^0.8" && worker-build ${OCRE_BUILD:---release}' },
 ```
+
+## Static pre-rendering (hybrid SSG + SSR)
+
+On the Workers free plan, dynamic Worker requests are capped at 100,000/day, while static asset requests in `public/` are **unlimited and free**. Content, marketing, documentation, and SEO sites that receive >100,000 views/day can pre-render their public HTML pages, `/sitemap.xml`, `/llms.txt`, and `/404.html` into `public/` at build time while keeping dynamic routes (`/api/*`, `/up`, contact forms, authenticated pages) in the same Worker.
+
+If the site does not need a database, create it without D1:
+
+```sh
+ocre new site --no-db
+cd site
+ocre g prerender
+```
+
+`ocre g prerender` creates two files (and ensures `Cargo.toml` sets `crate-type = ["cdylib", "rlib"]`):
+
+- `src/bin/prerender.rs`: a native Rust binary using `ocre::prerender::Site` to render Askama templates, sitemaps, and `llms.txt` into `public/`.
+- `public/_headers`: security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security`) and immutable caching for `/assets/*`, since static files bypass the Worker's middleware.
+
+Run it manually with `ocre prerender`; `ocre dev`, `ocre deploy`, and `ocre test --e2e` also run it automatically whenever `src/bin/prerender.rs` is present.
+
+```rust,check
+// A helper module you can call from src/bin/prerender.rs.
+use askama::Template;
+use ocre::{
+    Result,
+    prerender::{Site, Summary},
+    seo::{LlmsTxt, Sitemap, SitemapUrl},
+};
+
+#[derive(Template)]
+#[template(source = "<h1>{{ title }}</h1>", ext = "html")]
+struct StaticPage<'a> {
+    title: &'a str,
+}
+
+pub fn build_static_site() -> Result<Summary> {
+    let mut site = Site::from_env();
+    site.template("/", &StaticPage { title: "Home" })?;
+    site.template("/about", &StaticPage { title: "About" })?;
+    site.template("/404.html", &StaticPage { title: "Not found" })?;
+
+    let mut sitemap = Sitemap::new();
+    sitemap.add(SitemapUrl { loc: "https://example.com/".into(), ..SitemapUrl::default() });
+    sitemap.add(SitemapUrl { loc: "https://example.com/about".into(), ..SitemapUrl::default() });
+    site.sitemap(&sitemap)?;
+
+    let llms = LlmsTxt::new("Example", "Static pages served from the edge.").link(
+        "Pages",
+        "About",
+        "https://example.com/about",
+        "About us",
+    );
+    site.llms_txt(&llms)?;
+
+    site.finish()
+}
+```
+
+### Clean URLs and stale-file pruning
+
+- **Clean URLs without redirects:** under Workers Static Assets' default `auto-trailing-slash` (or `drop-trailing-slash`), `public/about.html` serves `/about` with `200 OK` and no redirect, and coexists cleanly with `public/blog.html` and `public/blog/welcome.html`. `Site::page` and `Site::template` map `/` to `index.html`, `/about` to `about.html`, `/blog/` to `blog/index.html`, and `/404.html` to `404.html`.
+- **Idempotent writes and pruning:** `site.finish()` skips writing files whose bytes did not change and tracks generated files in `.ocre/prerender.json` (outside `public/` so it is never deployed). Removed pages are pruned on the next build while hand-authored files in `public/` (`robots.txt`, `_headers`, images) are never touched.
+
+### High-traffic SEO configuration on the free plan
+
+For sites serving >100,000 public views/day alongside dynamic routes, configure `worker.assets` and disable `workers.dev` once your custom domain is attached:
+
+```ts
+// cloudflare.config.ts, inside worker: { ... }
+domains: ["example.com"],
+workersDev: false,
+assets: {
+	htmlHandling: "drop-trailing-slash",
+	notFoundHandling: "404-page",
+	runWorkerFirst: ["/api/*", "/up"],
+},
+```
+
+- `notFoundHandling: "404-page"` serves `public/404.html` for unknown URLs (bots, typoed links, scanners) at **0 Worker requests** instead of invoking the Worker.
+- `runWorkerFirst` guarantees dynamic endpoints (`/api/*`, `/up`, webhooks, auth routes) always reach the Worker.
+- `workersDev: false` prevents search engines from indexing a duplicate `*.workers.dev` copy of your site.
+- Do **not** enable `cache: { enabled: true }` (Workers Cache): it turns free static-asset hits into counted Worker requests. Use `public/_headers` for static files and [`ocre::cache::edge_fetch`](caching.md#cdn-headers-and-custom-domain-edge-cache) for dynamic endpoints instead.
 
 ## Single-page apps
 

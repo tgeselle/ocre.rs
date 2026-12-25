@@ -1588,7 +1588,7 @@ dependencies = [
 
 [[package]]
 name = "ocre"
-version = "0.3.1"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "askama",
@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "ocre-cli"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "clap",

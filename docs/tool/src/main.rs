@@ -130,7 +130,7 @@ fn home(site: &Path, out: &Path, version: &str) -> Res<()> {
     Ok(())
 }
 
-/// `0.3` for `version = "0.3.0"` in crates/ocre/Cargo.toml.
+/// `1.0` for `version = "1.0.0"` in crates/ocre/Cargo.toml.
 fn ocre_version(repo: &Path) -> Res<String> {
     let manifest = read(&repo.join("crates/ocre/Cargo.toml"))?;
     let version = manifest

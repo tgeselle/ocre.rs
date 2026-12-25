@@ -682,11 +682,11 @@ The page above is written by hand to show the steps. Ocre ships the same logic a
 
 ```rust,ignore
 // src/lib.rs, in routes()
-.merge(ocre::storage::direct_upload_script()) // GET /ocre/direct-upload.js
+.merge(ocre::storage::direct_upload_script()) // GET /direct-upload.js (or direct_upload_script_at("/custom.js"))
 ```
 
 ```html
-<script src="/ocre/direct-upload.js" defer></script>
+<script src="/direct-upload.js" defer></script>
 <form action="/photos/direct" method="post">
   <input type="file" name="image" data-direct-upload-url="/api/photos/uploads">
   <button>Save</button>
@@ -734,7 +734,7 @@ pub static VIDEO: Rules = Rules { max_bytes: 20 * 1024 * 1024 * 1024, content_ty
 ```
 
 ```html
-<script src="/ocre/direct-upload.js" defer></script>
+<script src="/direct-upload.js" defer></script>
 <form action="/videos" method="post">
   <input type="file" name="video" data-multipart-upload-url="/videos/uploads">
   <button>Upload</button>
@@ -920,7 +920,7 @@ The trade-off is total: every object of the bucket is then readable forever by w
 
 ## Images in rich text
 
-A `rich_text` field's scaffold form lets writers drop images into the Trix editor (Action Text attachments). The editor posts each file to `POST /<plural>/embeds` (a multipart `file`, images up to 10 MB, the `EMBED` rules in the controller), the controller stores it in R2 under `<plural>/embeds/` and answers its URL, `GET /<plural>/embeds/<name>`, which the editor puts in the text as `<figure><img src="..."></figure>`. The model's `sanitize` keeps `figure`, `figcaption` and relative `img` sources. The upload runs in `/ocre/direct-upload.js` (the scaffold merges `ocre::storage::direct_upload_script()` into `routes()` once), for any `<trix-editor data-embeds-url="...">`.
+A `rich_text` field's scaffold form lets writers drop images into the Trix editor (Action Text attachments). The editor posts each file to `POST /<plural>/embeds` (a multipart `file`, images up to 10 MB, the `EMBED` rules in the controller), the controller stores it in R2 under `<plural>/embeds/` and answers its URL, `GET /<plural>/embeds/<name>`, which the editor puts in the text as `<figure><img src="..."></figure>`. The model's `sanitize` keeps `figure`, `figcaption` and relative `img` sources. The upload runs in `/direct-upload.js` (the scaffold merges `ocre::storage::direct_upload_script()` into `routes()` once), for any `<trix-editor data-embeds-url="...">`.
 
 An image removed from the text stays in R2; `storage::purge_unattached` cannot tell (the keys are in HTML), so list `<plural>/embeds/` and delete what no text contains if storage matters.
 

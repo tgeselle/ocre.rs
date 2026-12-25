@@ -21,8 +21,8 @@ ocre migrate
   update  src/lib.rs
 ```
 
-- `src/push.rs` answers `GET /push/key` (the public VAPID key), `POST /push/subscriptions` (saves a browser's subscription; the same browser again updates it) and `POST /push/subscriptions/delete`, and sends with `notify_all(&ctx, &message)`, or `notify_user(&ctx, user_id, &message)` when the app has `ocre g auth` (subscriptions then carry the signed-in user's id).
-- `public/push.js`, loaded by the layout, subscribes the browser when an element with `data-push-subscribe` is clicked (browsers only ask for permission after a click): `<button data-push-subscribe>Notify me</button>`. It fires `push:subscribed`, or `push:error` (whose default is an alert).
+- `src/push.rs` answers `GET /push/key` (the public VAPID key), `POST /push/subscriptions` (saves a browser's subscription after checking `ocre::push::is_valid_endpoint`; the same browser again updates it) and `POST /push/subscriptions/delete`, and sends with `notify_all(&ctx, &message)`, or `notify_user(&ctx, user_id, &message)` when the app has `ocre g auth` (subscriptions then carry the signed-in user's id).
+- `public/push.js`, loaded by the layout, attaches `window.webPush` and subscribes the browser when an element with `data-push-subscribe` is clicked (browsers only ask for permission after a click): `<button data-push-subscribe>Notify me</button>`. It fires `push:subscribed`, or `push:error` (whose default is an alert).
 - The table `push_subscriptions` holds each browser's endpoint and keys.
 - `.dev.vars` gets a VAPID key pair (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`) and `VAPID_SUBJECT`, the contact push services may write to (`mailto:` or `https:`).
 - `Cargo.toml` turns on Ocre's `push` feature (P-256 for the encryption and the signatures).

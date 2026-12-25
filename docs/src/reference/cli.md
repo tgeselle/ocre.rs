@@ -4,10 +4,10 @@ This page documents every `ocre` command and flag, what each one does step by st
 
 ## Before you start
 
-- The `ocre` CLI, installed with `cargo install --git https://github.com/tgeselle/ocre.rs ocre-cli` (see [Installation](../getting-started/installation.md)).
+- The `ocre` CLI, installed with `cargo install ocre-cli` (see [Installation](../getting-started/installation.md)).
 - Node.js 22 or newer, and the app's npm packages (`npm install`, which `ocre new` runs): commands that touch Cloudflare or the dev server run the app's Cloudflare [`cf` CLI](https://www.npmjs.com/package/cf) (`node_modules/.bin/cf`, pinned in `package.json`; outside an app, `npx --yes cf@1.0.0-beta.5`), and local database commands run the app's own wrangler (see [Why wrangler still appears](../guides/deployment.md#why-wrangler-still-appears)).
 - A rustup toolchain with the `wasm32-unknown-unknown` target for `ocre dev` and `ocre deploy`.
-- Except `ocre new`, `ocre login`, `ocre secret`, `ocre push-keys`, `ocre version`, `ocre doctor` and `ocre help`, commands run inside an Ocre app: the CLI walks up from the current directory to the nearest `cloudflare.config.ts`, and reads the `name` of its `DB: bindings.d1({ name })` entry (see [Configuration](configuration.md#cloudflareconfigts)). A directory with only a `wrangler.toml` (an app made by an older Ocre) is refused with a hint pointing to [Upgrading from wrangler.toml](../guides/upgrading.md).
+- Except `ocre new`, `ocre login`, `ocre secret`, `ocre push-keys`, `ocre version`, `ocre doctor` and `ocre help`, commands run inside an Ocre app: the CLI walks up from the current directory to the nearest `cloudflare.config.ts`, and reads the optional `name` of its `DB: bindings.d1({ name })` entry (apps created with `--no-db` omit `DB`; see [Configuration](configuration.md#cloudflareconfigts)). A directory with only a `wrangler.toml` (an app made by an older Ocre) is refused with a hint pointing to [Upgrading](../guides/upgrading.md).
 - Commands with `--remote`, `ocre login` and `ocre deploy` need a Cloudflare account (free) and a login (`ocre login`) or the `CLOUDFLARE_API_TOKEN` environment variable that cf reads (plus `CLOUDFLARE_ACCOUNT_ID` when the token sees several accounts).
 
 The examples below come from `ocre 0.1.0` on apps created by `ocre new ... --starter blog`; the lines printed by wrangler come from wrangler 4.143.0 (local database commands, and `cf dev`, which delegates to it). Commands that need Cloudflare (`login`, `deploy`, `--remote`, `new --login/--deploy`) are shown with the fake cf of the CLI's integration tests, so the lines cf prints there are the fake's, while the lines and JSON printed by `ocre` itself are Ocre's.
@@ -34,9 +34,10 @@ The examples below come from `ocre 0.1.0` on apps created by `ocre new ... --sta
 | [`ocre db schema`](#ocre-db-schema) | Writes the database's `CREATE` statements to `db/schema.sql` |
 | [`ocre db dump`](#ocre-db-dump) | Writes table rows to fixture files `db/fixtures/<table>.yml` |
 | [`ocre sql QUERY`](#ocre-sql) | Runs SQL on D1 and prints the rows |
-| [`ocre dev`](#ocre-dev) | Applies local migrations, then runs the app with `cf dev` |
-| [`ocre test`](#ocre-test) | Runs `cargo test`, the wasm32 check and, with `--e2e`, the request tests, `tests/e2e.sh` and the browser tests against a local server |
-| [`ocre deploy`](#ocre-deploy) | Creates missing Cloudflare resources, applies remote migrations, then runs `cf deploy` |
+| [`ocre dev`](#ocre-dev) | Pre-renders (when `src/bin/prerender.rs` exists), applies local migrations (when `DB` is bound), then runs the app with `cf dev` |
+| [`ocre prerender`](#ocre-prerender) | Runs `src/bin/prerender.rs` to write static HTML, `sitemap.xml` and `llms.txt` into `public/` |
+| [`ocre test`](#ocre-test) | Runs `cargo test`, the wasm32 check and, with `--e2e`, the request tests, `tests/e2e.sh` and the browser tests against a local server (`--port 0` picks a free port) |
+| [`ocre deploy`](#ocre-deploy) | Pre-renders (when present), creates missing Cloudflare resources, applies remote migrations (when `DB` is bound), then runs `cf deploy` |
 | [`ocre logs`](#ocre-logs) | Streams the deployed Worker's live logs (`wrangler tail`) |
 | [`ocre push-keys`](#ocre-push-keys) | Prints a new VAPID key pair for web push |
 | [`ocre secret`](#ocre-secret) | Prints a new random value for `SECRET_KEY_BASE` |
@@ -151,6 +152,7 @@ Creates a new app in `./NAME`. When stdin and stdout are both terminals and neit
 |---|---|---|
 | `NAME` | required in flag mode | App name, also the Worker and D1 database name: lowercase letters, digits and dashes, starting with a letter, not ending with a dash, at most 63 characters |
 | `--api` | off | API-only app: JSON endpoints, no HTML templates, no askama; Ocre's default features (`html`) are off |
+| `--no-db` | off | Stateless app: omits the D1 `DB` binding, `migrations/`, and `worker`'s `d1` feature. Cannot be combined with `--starter blog` or `--starter qa` |
 | `--full-stack` | on | HTML pages with askama and htmx, plus JSON APIs when generated. `--api` and `--full-stack` override each other; the last one wins |
 | `--starter <STARTER>` | `empty` | `empty`: home page (status endpoint in API mode) only. `qa`: the live Q&A app of the [tutorial](../getting-started/tutorial.md) (accounts, events, live questions and votes); full-stack only. `blog`: adds a `Post` resource (`title:string body:text published:boolean`) with CRUD pages, or a JSON API in an API-only app |
 | `--login` / `--no-login` | no login | Log in to Cloudflare (`cf auth login`, opens a browser) if not logged in yet |
@@ -159,7 +161,7 @@ Creates a new app in `./NAME`. When stdin and stdout are both terminals and neit
 | `--deploy` / `--no-deploy` | no deploy | Deploy right after creating the app; implies `--login` |
 | `--no-install` | install | Skip `npm install` in the new app (for offline use); run `npm install` in it before `ocre dev`. Cannot be combined with `--deploy` |
 | `-y`, `--yes` | off | Never prompt, even in a terminal |
-| `--ocre-path <OCRE_PATH>` | git dependency | Use a local checkout of the `ocre` crate (`crates/ocre` of the Ocre repository) instead of `git = "https://github.com/tgeselle/ocre.rs"` |
+| `--ocre-path <OCRE_PATH>` | `version = "1"` | Use a local checkout of the `ocre` crate (`crates/ocre` of the Ocre repository) instead of `version = "1"` from crates.io |
 | `-m`, `--template <TEMPLATE>` | none | Application template to apply once the app exists: a file or `https://` URL of ocre commands, one per line (see [ocre template](#ocre-template)). Every line is checked before the app is written |
 
 What it does, in flag mode:
@@ -844,6 +846,16 @@ ocre sql "SELECT * FROM nope" --json
 
 Also `unexpected D1 query output: ...` when the tool's output is not the expected JSON, and the shared errors (with `--remote`, a missing database too).
 
+## ocre prerender
+
+```text
+ocre prerender [--json]
+```
+
+Runs `cargo run --quiet --bin prerender` (`src/bin/prerender.rs`) with `OCRE_PRERENDER_DIR` set to the configured assets directory (`public` by default) and `OCRE_PRERENDER_MANIFEST=.ocre/prerender.json`. `ocre dev`, `ocre deploy`, and `ocre test --e2e` also run it automatically whenever `src/bin/prerender.rs` is present.
+
+Error: `src/bin/prerender.rs not found in this app` (hint: ``run `ocre g prerender` to scaffold src/bin/prerender.rs``). See [Assets and static pre-rendering](../guides/assets.md#static-pre-rendering-hybrid-ssg-ssr).
+
 ## ocre dev
 
 ```text
@@ -1370,7 +1382,7 @@ Ocre crate          git https://github.com/tgeselle/ocre.rs
 {"about":{"app":"ci-app","app_version":"0.1.0","cli":"0.1.0","ocre":"git https://github.com/tgeselle/ocre.rs"},"command":"version","ok":true}
 ```
 
-`ocre --version` (or `-V`) prints only the CLI's version, e.g. `ocre 0.3.0`.
+`ocre --version` (or `-V`) prints only the CLI's version, e.g. `ocre 1.0.0`.
 
 ## ocre stats
 

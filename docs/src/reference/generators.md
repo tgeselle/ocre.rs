@@ -36,6 +36,7 @@ The examples below were run with `ocre 0.1.0` on an app created by `ocre new blo
 | [`ocre g cache`](#ocre-g-cache) | The `CACHE` Workers KV binding |
 | [`ocre g ci`](#ocre-g-ci) | The GitHub Actions workflow: `ocre ci`'s checks, then `ocre deploy` on main |
 | [`ocre g pwa`](#ocre-g-pwa) | Web app manifest, service worker and icon, linked from the layout |
+| [`ocre g prerender`](#ocre-g-prerender) | Native build-time static page generator (`src/bin/prerender.rs`) and `public/_headers` |
 | [`ocre g locale`](#ocre-g-locale) | Translation files |
 | [`ocre g blog`](#ocre-g-blog) | Markdown articles compiled at build time, served at `/blog` in every locale |
 | [`ocre g alerts`](#ocre-g-alerts) | The table of owner alerts by email (`ocre::alerts`) |
@@ -1098,7 +1099,7 @@ ocre g ci
 No arguments. Writes `.github/workflows/ci.yml`, the app's GitHub Actions workflow (Rails' generated CI config):
 
 - a `check` job on every push and pull request: checkout, `rustup component add rustfmt clippy` (`rust-toolchain.toml` adds the wasm32 target), a Rust cache, then the steps of [`ocre ci`](cli.md#ocre-ci) in the same order (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo check --target wasm32-unknown-unknown`), and `ocre i18n missing` when `locales/*.yml` exist (it installs the CLI first);
-- a `deploy` job after it, on pushes to `main` only, one at a time: Node.js 22, `npm ci` (the pinned cf and wrangler), `cargo install --git https://github.com/tgeselle/ocre.rs ocre-cli`, then `ocre deploy --json` with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the repository secrets.
+- a `deploy` job after it, on pushes to `main` only, one at a time: Node.js 22, `npm ci` (the pinned cf and wrangler), `cargo install ocre-cli`, then `ocre deploy --json` with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the repository secrets.
 
 The comment at the top of the file lists the two secrets to add (Settings > Secrets and variables > Actions) and the token's permissions: Account "Workers Scripts: Edit" and "D1: Edit", plus "Queues: Edit", "Workers KV Storage: Edit" and "Workers R2 Storage: Edit" when the app uses them, and "Workers Routes: Edit" on the zone of a [custom domain](cli.md#ocre-domains). Commit `package-lock.json` and the KV ids the first `ocre deploy` writes into `cloudflare.config.ts` (see [Deployment](../guides/deployment.md#ci)). Free plan: GitHub Actions minutes are free for public repositories; the deploy uses no paid Cloudflare feature.
 
@@ -1139,6 +1140,16 @@ No arguments; full-stack apps. Makes the app a Progressive Web App, like the man
 It also inserts the `<link rel="manifest">`, `theme-color`, icon and `pwa.js` tags before `</head>` in `templates/layout.html`; `ocre destroy pwa` takes them out.
 
 Errors: `a PWA needs HTML pages; this app is API-only`, `templates/layout.html not found`, `templates/layout.html has no </head>`, and ``templates/layout.html already links a web app manifest`` (hint: ``nothing to generate: edit manifest.webmanifest in the assets directory``).
+
+## ocre g prerender
+
+```text
+ocre g prerender
+```
+
+No arguments; full-stack apps. Scaffolds `src/bin/prerender.rs` (using `ocre::prerender::Site`) and `public/_headers` (if not already present) for build-time static pre-rendering into `public/`, and upgrades `Cargo.toml` to `crate-type = ["cdylib", "rlib"]` if needed. Run `ocre prerender` directly, or let `ocre dev`, `ocre deploy`, and `ocre test --e2e` run it automatically.
+
+Error: `static pre-rendering is for HTML pages; this app is API-only`. See [Assets and static pre-rendering](../guides/assets.md#static-pre-rendering-hybrid-ssg-ssr).
 
 ## ocre g locale
 

@@ -305,7 +305,7 @@ writes `.github/workflows/ci.yml` (see [`ocre g ci`](../reference/generators.md#
 3. Run the first deploy locally (or commit afterwards) so the KV `id` that `ocre deploy` writes into `cloudflare.config.ts` is committed. A CI deploy without it finds the namespace by title and links it again, in its own checkout.
 4. Commit `package.json` and `package-lock.json`; the deploy job installs the pinned `cf` and `wrangler` with `npm ci`.
 
-The workflow installs the CLI with `cargo install --git https://github.com/tgeselle/ocre.rs ocre-cli` and caches Rust builds with `Swatinem/rust-cache`. It is yours to edit; `--force` rewrites it from the generator.
+The workflow installs the CLI with `cargo install ocre-cli` and caches Rust builds with `Swatinem/rust-cache`. It is yours to edit; `--force` rewrites it from the generator.
 
 On a developer machine with several Cloudflare logins, a cf profile does the same job as the token: `npx cf auth activate <profile> .` binds one to the app directory.
 

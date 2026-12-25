@@ -39,10 +39,10 @@ If you used an earlier Ocre, whose apps ran wrangler with a `wrangler.toml`: cf 
 
 ## Install the ocre CLI
 
-Install the `ocre` binary from the Git repository:
+Install the `ocre` binary from crates.io:
 
 ```sh
-cargo install --git https://github.com/tgeselle/ocre.rs ocre-cli
+cargo install ocre-cli
 ```
 
 The package is `ocre-cli`; the command it installs is `ocre` (in `~/.cargo/bin`, which rustup puts on your `PATH`). From a clone of the repository, install the same binary with:
@@ -53,7 +53,7 @@ cd ocre.rs
 cargo install --path crates/ocre-cli
 ```
 
-Run the same command again to upgrade. Ocre has no release on crates.io yet; apps depend on the `ocre` crate from the same Git repository.
+Run `cargo install ocre-cli` again to upgrade. New apps depend on `ocre = { version = "1" }` from crates.io.
 
 ## Check the installation
 
@@ -62,7 +62,7 @@ ocre --version
 ```
 
 ```text
-ocre 0.3.0
+ocre 1.0.0
 ```
 
 ```sh
@@ -126,13 +126,14 @@ The guided setup only runs when stdin and stdout are a terminal and neither `--y
 |---|---|---|
 | `<name>` | App name and directory (`./<name>`) | required |
 | `--api` / `--full-stack` | API only (JSON, no templates, Ocre's `html` feature off), or HTML pages | full-stack |
-| `--starter empty\|blog` | `blog` adds a `Post` resource (title, body, published) | `empty` |
+| `--no-db` | Stateless app: omits the D1 `DB` binding, `migrations/`, and `worker`'s `d1` feature (cannot be combined with `--starter blog\|qa`) | D1 bound |
+| `--starter empty\|blog\|qa` | `blog` adds a `Post` resource; `qa` builds the tutorial's live Q&A app | `empty` |
 | `--login` / `--no-login` | Log in to Cloudflare if needed (opens a browser) | no login |
 | `--account-id <id>` | Account to deploy to; required when the login has several | none |
 | `--git` / `--no-git` | Run `git init` | no git |
 | `--deploy` / `--no-deploy` | Deploy right away (implies `--login`) | no deploy |
 | `--yes`, `-y` | Never prompt, even in a terminal | |
-| `--ocre-path <dir>` | Depend on a local `crates/ocre` checkout instead of the Git repository | Git dependency |
+| `--ocre-path <dir>` | Depend on a local `crates/ocre` checkout instead of crates.io | `version = "1"` |
 | `--no-install` | Skip `npm install` in the new app (offline); run it yourself before `ocre dev`. `ocre doctor` reports it until you do | install |
 | `--json` | Print one JSON object on stdout; tool output goes to stderr | |
 
