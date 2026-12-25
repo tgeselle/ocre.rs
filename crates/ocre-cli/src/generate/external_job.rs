@@ -54,6 +54,7 @@ pub fn external_job(project: &Project, name: &str, specs: &[String], sweep: Opti
         .collect::<Vec<_>>()
         .join(" ");
     let mut edits = Edits::new(project);
+    super::ensure_database_binding(&mut edits)?;
     if edits.exists(&format!("src/{name}_webhook.rs")) {
         return Err(CliError::new(format!("src/{name}_webhook.rs already answers /webhooks/{name}"))
             .hint("pick another name for the external job"));

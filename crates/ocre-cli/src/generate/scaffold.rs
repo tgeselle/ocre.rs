@@ -45,7 +45,7 @@ pub fn scaffold(project: &Project, name: &str, specs: &[String], realtime: bool)
     }
     register_routes(&mut edits, plural)?;
     if fields.iter().any(|f| f.ty == FieldType::RichText) {
-        // Serves /ocre/direct-upload.js, which uploads the images dropped into the editor; once per app.
+        // Serves /direct-upload.js, which uploads the images dropped into the editor; once per app.
         let lib = edits.read("src/lib.rs")?.unwrap_or_default();
         if !lib.contains(DIRECT_UPLOAD_ROUTES) {
             let lib = insert_after_marker(&lib, ROUTES_MARKER, DIRECT_UPLOAD_ROUTES)

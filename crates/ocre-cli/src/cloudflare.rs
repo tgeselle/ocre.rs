@@ -343,13 +343,20 @@ impl<'a> Cloudflare<'a> {
     /// cf rejects an empty `.env` file, hence JSON.
     pub fn deploy(&self, project: &Project) -> Result<Deployed, CliError> {
         require_install(self.root)?;
+        crate::prerender::run_if_present(project, matches!(self.echo, Echo::Stderr))?;
         let config = project.config()?;
         let worker = config.worker_name()?.to_owned();
-        let (database, created) = self.ensure_database(&project.database_name)?;
         let mut provisioned = Vec::new();
-        if created {
-            provisioned.push(format!("D1 database {}", project.database_name));
-        }
+        let database = match &project.database_name {
+            Some(name) => {
+                let (id, created) = self.ensure_database(name)?;
+                if created {
+                    provisioned.push(format!("D1 database {name}"));
+                }
+                Some(id)
+            }
+            None => None,
+        };
         provisioned.extend(self.ensure_queues(&config)?);
         provisioned.extend(self.ensure_buckets(&config)?);
         provisioned.extend(self.ensure_kv_namespaces(config)?);
@@ -361,7 +368,9 @@ impl<'a> Cloudflare<'a> {
             None => serde_json::json!({}),
         };
         let secrets_file = PrivateFile::create(self.root, SECRETS_FILE, &secrets.to_string())?;
-        self.migrate_remote(&database)?;
+        if let Some(database) = &database {
+            self.migrate_remote(database)?;
+        }
         let output = self.run(&["deploy", "--secrets-file", SECRETS_FILE])?;
         drop(secrets_file);
         let url = output
@@ -392,13 +401,24 @@ impl<'a> Cloudflare<'a> {
     }
 
     /// Runs an API command captured: stdout on success, else the failure.
+    /// Idempotent read commands (`list`, `get`) retry transient Cloudflare 5xx twice.
     fn api(&self, args: &[&str]) -> Result<Result<String, ApiFailure>, CliError> {
-        let output = self.command().args(args).stderr(Stdio::piped()).output().map_err(cf_missing)?;
-        if output.status.success() {
-            return Ok(Ok(String::from_utf8_lossy(&output.stdout).into_owned()));
+        let retryable = args.iter().any(|arg| matches!(*arg, "list" | "get"));
+        let mut attempt = 0u32;
+        loop {
+            let output = self.command().args(args).stderr(Stdio::piped()).output().map_err(cf_missing)?;
+            if output.status.success() {
+                return Ok(Ok(String::from_utf8_lossy(&output.stdout).into_owned()));
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let failure = ApiFailure { code: api_code(&stderr), message: error_box(&stderr) };
+            if retryable && attempt < 2 && is_transient_5xx(&failure.message) {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(250 * u64::from(attempt)));
+                continue;
+            }
+            return Ok(Err(failure));
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Ok(Err(ApiFailure { code: api_code(&stderr), message: error_box(&stderr) }))
     }
 
     /// Runs an API command and parses its JSON result.
@@ -442,6 +462,11 @@ fn api_code(stderr: &str) -> Option<u32> {
 /// cf's boxed error (`┌ Error ... └`) without the banner and notices before it.
 fn error_box(stderr: &str) -> String {
     stderr.find('┌').map_or(stderr, |at| &stderr[at..]).trim().to_owned()
+}
+
+/// Whether a cf API error box reports a transient Cloudflare HTTP 5xx.
+fn is_transient_5xx(message: &str) -> bool {
+    ["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"].iter().any(|code| message.contains(code))
 }
 
 /// Runs `command` with its stdout routed by `echo`, and returns that stdout.
@@ -662,13 +687,14 @@ impl<'a> LocalD1<'a> {
 
     /// `migrations_dir` is relative to the config file, in `.wrangler/`.
     fn write_config(&self) -> Result<(), CliError> {
+        let database = self.project.require_database()?;
         let config = self.project.config()?;
         let derived = serde_json::json!({
-            "name": config.name.as_deref().unwrap_or(&self.project.database_name),
+            "name": config.name.as_deref().unwrap_or(database),
             "compatibility_date": config.compatibility_date.as_deref().unwrap_or("2026-09-01"),
             "d1_databases": [{
                 "binding": "DB",
-                "database_name": self.project.database_name,
+                "database_name": database,
                 "migrations_dir": "../migrations",
             }],
         });
@@ -689,12 +715,13 @@ pub enum Database<'a> {
 impl<'a> Database<'a> {
     /// With `remote`, resolves the database id; a missing database is an error.
     pub fn open(project: &'a Project, echo: Echo, remote: bool) -> Result<Self, CliError> {
+        let database = project.require_database()?;
         if !remote {
             return Ok(Self::Local(LocalD1::new(project, echo)));
         }
         let cf = Cloudflare::new(&project.root, echo);
-        let id = cf.database_id(&project.database_name)?.ok_or_else(|| {
-            CliError::new(format!("the D1 database {} does not exist on Cloudflare yet", project.database_name))
+        let id = cf.database_id(database)?.ok_or_else(|| {
+            CliError::new(format!("the D1 database {database} does not exist on Cloudflare yet"))
                 .hint("run `ocre deploy` (or `ocre db create --remote`) first")
         })?;
         Ok(Self::Remote(cf, id))
@@ -795,13 +822,17 @@ pub fn dev(port: u16, cache: Option<bool>, json: bool) -> CliResult {
     crate::i18n::check_syntax(&project.root)?;
     check_wasm_target()?;
     require_install(&project.root)?;
-    let ran = match cache {
+    let mut ran = match cache {
         Some(on) => vec![crate::secrets::set_dev_cache(&project.root, on)?],
         None => Vec::new(),
     };
+    if let Some(step) = crate::prerender::run_if_present(&project, json)? {
+        ran.push(step);
+    }
     let local = LocalD1::new(&project, Echo::for_json(json));
-    local.migrate()?;
-    let mut ran = ran;
+    if project.database_name.is_some() {
+        local.migrate()?;
+    }
     ran.extend(
         local
             .sync_store_secrets()?

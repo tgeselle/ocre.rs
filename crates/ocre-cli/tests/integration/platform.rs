@@ -72,9 +72,9 @@ fn ci_generator_writes_the_workflow_once() {
     let steps = [
         "      - run: cargo fmt --check\n      - run: cargo clippy --all-targets -- -D warnings\n",
         "      - run: cargo test\n      - run: cargo check --target wasm32-unknown-unknown\n",
-        "      - if: hashFiles('locales/*.yml') != ''\n        run: cargo install --git https://github.com/tgeselle/ocre.rs ocre-cli && ocre i18n missing\n",
+        "      - if: hashFiles('locales/*.yml') != ''\n        run: cargo install ocre-cli && ocre i18n missing\n",
         "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n",
-        "      - run: npm ci\n      - run: cargo install --git https://github.com/tgeselle/ocre.rs ocre-cli\n",
+        "      - run: npm ci\n      - run: cargo install ocre-cli\n",
         "      - run: ocre deploy --json\n",
         "          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}\n",
         "node-version: 22",

@@ -153,7 +153,9 @@ pub fn auth(project: &Project, options: &AuthOptions) -> CliResult {
             edits.create(&format!("templates/auth/{file}"), contents)?;
         }
     }
-    add_rate_limiter(&mut edits, &project.database_name)?;
+    super::ensure_database_binding(&mut edits)?;
+    let worker = super::read_config(&edits)?.worker_name()?.to_owned();
+    add_rate_limiter(&mut edits, &worker)?;
     if !providers.is_empty() && edits.exists(".dev.vars") {
         let mut vars = edits.read(".dev.vars")?.unwrap_or_default();
         for (_, id, secret) in &providers {

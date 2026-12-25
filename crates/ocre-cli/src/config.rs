@@ -159,17 +159,16 @@ impl Config {
             .ok_or_else(|| unreadable(key, canonical))
     }
 
-    /// `name` of the `DB` D1 binding.
-    pub fn database_name(&self) -> Result<String, CliError> {
+    /// `name` of the `DB` D1 binding, or `None` when the app has no `DB` binding (stateless).
+    pub fn database_name(&self) -> Result<Option<String>, CliError> {
         let name = self.name.as_deref().unwrap_or("<app-name>");
         let canonical = format!("DB: bindings.d1({{ name: \"{name}\" }}),");
         match self.binding("DB") {
             Some(call) if call.kind == "d1" => {
-                call.field("name").map(str::to_owned).ok_or_else(|| unreadable("DB", &canonical))
+                call.field("name").map(|s| Some(s.to_owned())).ok_or_else(|| unreadable("DB", &canonical))
             }
             Some(_) => Err(unreadable("DB", &canonical)),
-            None => Err(CliError::new(format!("{FILE} has no D1 database bound to `DB`"))
-                .hint(format!("add `{canonical}` inside `worker.env`"))),
+            None => Ok(None),
         }
     }
 
@@ -394,8 +393,9 @@ impl<'a> Reader<'a> {
     fn members(&self, outer: Range<usize>) -> Vec<Range<usize>> {
         let mut members = Vec::new();
         let (mut depth, mut start) = (0usize, outer.start + 1);
-        for at in outer.start + 1..outer.end - 1 {
-            match self.code[at] {
+        for (offset, &byte) in self.code[outer.start + 1..outer.end - 1].iter().enumerate() {
+            let at = outer.start + 1 + offset;
+            match byte {
                 b'{' | b'[' | b'(' => depth += 1,
                 b'}' | b']' | b')' => depth -= 1,
                 b',' if depth == 0 => {

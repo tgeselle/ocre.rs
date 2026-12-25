@@ -9,8 +9,8 @@ use crate::{config::Config, output::CliError};
 
 pub struct Project {
     pub root: PathBuf,
-    /// `name` of the `DB` D1 binding in cloudflare.config.ts.
-    pub database_name: String,
+    /// `name` of the `DB` D1 binding in cloudflare.config.ts, or `None` for stateless apps (`--no-db`).
+    pub database_name: Option<String>,
     /// `[package.metadata.ocre] mode = "api"` in Cargo.toml: JSON only, no HTML.
     pub api_only: bool,
     /// Flags of the running `ocre generate` (defaults for other commands).
@@ -20,15 +20,23 @@ pub struct Project {
 impl Project {
     /// Finds the app root (nearest directory with cloudflare.config.ts) from the cwd.
     pub fn find() -> Result<Self, CliError> {
+        Self::find_optional()?.ok_or_else(|| {
+            CliError::new(format!("no {} found in this directory or its parents", crate::config::FILE))
+                .hint("run this command inside an Ocre app, or create one with `ocre new <name>`")
+        })
+    }
+
+    /// Like [`find`](Self::find), returning `Ok(None)` when outside any app, and
+    /// `Err` when a config file exists but is invalid or still uses `wrangler.toml`.
+    pub fn find_optional() -> Result<Option<Self>, CliError> {
         let cwd = std::env::current_dir()?;
-        let root = cwd
+        let Some(root) = cwd
             .ancestors()
             .find(|dir| dir.join(crate::config::FILE).is_file() || dir.join("wrangler.toml").is_file())
-            .ok_or_else(|| {
-                CliError::new(format!("no {} found in this directory or its parents", crate::config::FILE))
-                    .hint("run this command inside an Ocre app, or create one with `ocre new <name>`")
-            })?
-            .to_path_buf();
+            .map(Path::to_path_buf)
+        else {
+            return Ok(None);
+        };
         if !root.join(crate::config::FILE).is_file() {
             return Err(CliError::new(format!(
                 "{} uses wrangler.toml; Ocre now reads {}",
@@ -43,7 +51,7 @@ impl Project {
                 crate::new::DOCS_URL
             )));
         }
-        Self::at(root)
+        Self::at(root).map(Some)
     }
 
     /// The app whose cloudflare.config.ts is in `root`.
@@ -51,6 +59,16 @@ impl Project {
         let database_name = Config::read(&root)?.database_name()?;
         let api_only = read_api_mode(&root.join("Cargo.toml"));
         Ok(Self { root, database_name, api_only, generate: Default::default() })
+    }
+
+    /// The app's D1 database name, or an error when the app has no `DB` binding.
+    pub fn require_database(&self) -> Result<&str, CliError> {
+        if let Some(name) = &self.database_name {
+            return Ok(name);
+        }
+        let app = self.config().ok().and_then(|c| c.name).unwrap_or("<app-name>".to_owned());
+        Err(CliError::new(format!("{} has no D1 database bound to `DB`", crate::config::FILE))
+            .hint(format!("add `DB: bindings.d1({{ name: \"{app}\" }}),` inside `worker.env`")))
     }
 
     /// The app's cloudflare.config.ts, read now.

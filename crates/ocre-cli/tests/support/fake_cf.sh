@@ -337,6 +337,10 @@ case "$1 $2" in
   "workers secrets")
     case "$3" in
       list)
+        if [ -e "$state/retry_503_once" ]; then
+          rm -f "$state/retry_503_once"
+          api_error "Transient error" "HTTP 503 Service Unavailable"
+        fi
         # secret_list.json overrides the output; else the Worker's deployed
         # secrets: OTHER (until a deploy drops them), SECRET_KEY_BASE with
         # has_secret, and those uploaded by `bulk` (deployed_secret_<name>).

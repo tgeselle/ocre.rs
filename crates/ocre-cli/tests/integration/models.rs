@@ -182,7 +182,7 @@ fn lock_version_rich_text_and_changed_fields() {
     for expected in [
         "<script src=\"https://unpkg.com/trix@2.1.19/dist/trix.umd.min.js\" crossorigin=\"anonymous\"></script>",
         "<label>Body <input type=\"hidden\" id=\"article_body\" name=\"body\" value=\"{{ form.body }}\"><trix-editor input=\"article_body\" data-embeds-url=\"/articles/embeds\"></trix-editor></label>",
-        "<script src=\"/ocre/direct-upload.js\" defer></script>",
+        "<script src=\"/direct-upload.js\" defer></script>",
         "\n  <input type=\"hidden\" name=\"lock_version\" value=\"{{ form.lock_version }}\">\n",
     ] {
         assert!(form.contains(expected), "missing {expected}\n{form}");

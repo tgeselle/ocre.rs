@@ -533,6 +533,14 @@ package.json        pinned cf, wrangler, typescript (commit package-lock.json); 
 
 - Target is `wasm32-unknown-unknown`: no tokio, no threads, no filesystem, no
   raw sockets. Crates that need them (sqlx, reqwest with native TLS, tokio)
-  do not compile. Use `worker::Fetch` for outgoing HTTP.
+  do not compile. Use `ocre::http` for outgoing HTTP (plain `Send` futures).
+- Stateless apps (`ocre new --no-db`) omit the `DB` binding and `migrations/`;
+  running any database generator (`ocre g model`, `ocre g auth`...) adds `DB` back.
+- Static pre-rendering (`ocre g prerender`, `ocre prerender`) writes pages into
+  `public/` so Workers Static Assets serves them with 0 Worker requests and 0 ms CPU.
+- Set `SESSION_COOKIE` in `worker.env` (or `ServeOptions::session_cookie` with
+  `ocre::serve_with`) to rename the default `_ocre_session` cookie.
+- Use `ocre::cache::edge_fetch` / `CacheControl::s_maxage` / `for_cdn()` for
+  edge caching of dynamic routes on custom domains (safe no-op on `*.workers.dev`).
 - Rust must come from rustup with the wasm32 target (Homebrew `rust` lacks it).
 - Node.js 22 or newer, with the app's npm packages installed (`npm install`).

@@ -4,7 +4,7 @@ fn project(name: &str) -> Project {
     let root = std::env::temp_dir().join(format!("ocre-edits-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("migrations")).unwrap();
-    Project { root, database_name: "app".into(), api_only: false, generate: Default::default() }
+    Project { root, database_name: Some("app".into()), api_only: false, generate: Default::default() }
 }
 
 #[test]
@@ -77,5 +77,10 @@ fn features_go_on_the_dependency_not_the_test_one() {
     assert_eq!(
         with_ocre_feature(cargo, "realtime").unwrap(),
         "[dependencies]\nocre = { path = \"x\", features = [\"realtime\"] }\n\n[dev-dependencies]\nocre = { path = \"x\", features = [\"testing\"] }\n"
+    );
+    let shorthand = "[dependencies]\nocre = \"1\"\n";
+    assert_eq!(
+        with_ocre_feature(shorthand, "push").unwrap(),
+        "[dependencies]\nocre = { version = \"1\", features = [\"push\"] }\n"
     );
 }

@@ -48,7 +48,7 @@ pub(crate) fn local_only(task: &str) -> CliError {
 /// `--remote` the D1 database on Cloudflare when missing.
 pub fn create(remote: bool, json: bool) -> CliResult {
     let project = Project::find()?;
-    let database = &project.database_name;
+    let database = project.require_database()?;
     let mut report = Report { remote, ..Report::new("db create") };
     if remote {
         match Cloudflare::new(&project.root, Echo::for_json(json)).ensure_database(database)? {

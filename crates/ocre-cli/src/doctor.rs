@@ -72,10 +72,23 @@ struct Needs {
     fix: &'static str,
 }
 
-const NEEDS: [Needs; 5] = [
+const NEEDS: [Needs; 6] = [
+    Needs {
+        name: "database binding",
+        uses: &["ctx.db("],
+        has: |c| c.binding("DB").is_some_and(|call| call.kind == "d1"),
+        fix: "add `DB: bindings.d1({ name: \"<app>\" }),` to worker.env in cloudflare.config.ts",
+    },
     Needs {
         name: "cache binding",
-        uses: &["ocre::cache::"],
+        uses: &[
+            "ocre::cache::read",
+            "ocre::cache::write",
+            "ocre::cache::fetch",
+            "ocre::cache::delete",
+            "ocre::cache::clear",
+            "ocre::cache::fragment",
+        ],
         has: |c| c.binding("CACHE").is_some_and(|call| call.kind == "kv"),
         fix: "run `ocre g cache` (adds `CACHE: bindings.kv(),` to cloudflare.config.ts)",
     },
@@ -116,7 +129,13 @@ pub fn doctor() -> CliResult {
     let node = node_check(Command::new("node").arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output());
     let has_node = node.status == Status::Ok;
     checks.push(node);
-    let project = Project::find().ok();
+    let project = match Project::find_optional() {
+        Ok(project) => project,
+        Err(err) => {
+            checks.push(Check::from_error("config", err));
+            None
+        }
+    };
     let cwd = std::env::current_dir()?;
     let root = project.as_ref().map_or(cwd.as_path(), |p| p.root.as_path());
     let cloudflare = Cloudflare::new(root, Echo::Capture);
@@ -194,7 +213,7 @@ fn app_checks(
             });
         }
     }
-    if has_node && has_packages {
+    if has_node && has_packages && project.database_name.is_some() {
         checks.push(match LocalD1::new(project, Echo::Capture).pending() {
             Ok(pending) if pending.is_empty() => Check::ok("migrations", "local database up to date"),
             Ok(pending) => {
@@ -348,8 +367,13 @@ fn packages_check(root: &Path) -> Check {
 /// then type-checks it with the app's TypeScript when installed.
 fn config_check(root: &Path) -> Check {
     const LOADER: &str = r#"import { loadAndParseConfig } from "@cloudflare/config";
-const { result } = await loadAndParseConfig(process.argv[1], { isPreview: false, mode: undefined });
-if (!result.success) { console.error(JSON.stringify(result.error.issues)); process.exit(1); }"#;
+try {
+  const out = await loadAndParseConfig(process.argv[1], { isPreview: false, mode: undefined });
+  if (out && out.result && !out.result.success) { console.error(JSON.stringify(out.result.error.issues)); process.exit(1); }
+} catch (err) {
+  console.error(err?.issues ? JSON.stringify(err.issues) : (err?.message || String(err)));
+  process.exit(1);
+}"#;
     let name = "config";
     let path = root.join(config::FILE);
     let loaded = Command::new("node")

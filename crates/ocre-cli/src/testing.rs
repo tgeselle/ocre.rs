@@ -119,13 +119,16 @@ fn ignored_tests(cargo_args: &[String]) -> Vec<String> {
     args
 }
 
-/// A fresh test database: migrations, then the fixtures.
-fn prepare_database(project: &Project, echo: Echo) -> Result<(), CliError> {
+/// A fresh test state; when the app has a D1 database, applies migrations and loads fixtures.
+fn prepare_database(project: &Project, echo: Echo) -> Result<bool, CliError> {
     let state = project.root.join(LocalD1::TEST_STATE);
     if state.exists() {
         std::fs::remove_dir_all(&state)?;
     }
     std::fs::create_dir_all(&state)?;
+    if project.database_name.is_none() {
+        return Ok(false);
+    }
     let database = LocalD1::new(project, echo).for_tests();
     database.migrate()?;
     let sql = fixtures::to_sql(&project.root, TEST_FIXTURES)?;
@@ -134,7 +137,15 @@ fn prepare_database(project: &Project, echo: Echo) -> Result<(), CliError> {
         std::fs::write(project.root.join(&file), sql)?;
         database.execute(Sql::File(&file))?;
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Resolves `--port 0` to an ephemeral free localhost port.
+fn resolve_port(port: u16) -> Result<u16, CliError> {
+    if port != 0 {
+        return Ok(port);
+    }
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
 fn end_to_end(
@@ -145,8 +156,13 @@ fn end_to_end(
     ran: &mut Vec<String>,
 ) -> Result<(), CliError> {
     let echo = Echo::for_json(json);
-    prepare_database(project, echo)?;
-    ran.push(format!("test database {}: migrated, {TEST_FIXTURES} loaded", LocalD1::TEST_STATE));
+    let port = resolve_port(port)?;
+    if let Some(step) = crate::prerender::run_if_present(project, json)? {
+        ran.push(step);
+    }
+    if prepare_database(project, echo)? {
+        ran.push(format!("test database {}: migrated, {TEST_FIXTURES} loaded", LocalD1::TEST_STATE));
+    }
     let log_path = project.root.join(LocalD1::TEST_STATE).join("dev.log");
     let log = Arc::new(Mutex::new(File::create(&log_path)?));
     for name in LocalD1::new(project, echo).for_tests().sync_store_secrets()? {

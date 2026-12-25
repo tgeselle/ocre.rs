@@ -208,4 +208,11 @@ fn hand_written_tables_keep_inline_keys_references_and_checks() {
          CREATE TABLE tags (\n    id INTEGER PRIMARY KEY AUTOINCREMENT\n);\n\n"
     );
     assert!(out.notes.iter().any(|note| note == "statement skipped: PREPARE q AS SELECT $1"), "{:?}", out.notes);
+
+    // Empty statements, trailing column commas, OWNER TO, real columns and empty COPY blocks.
+    let edge = ";;CREATE TABLE public.metrics (v real, );\nALTER TABLE public.metrics OWNER TO postgres;\n\
+                COPY public.metrics (v) FROM stdin;\n\\.\n";
+    let out = convert(edge).unwrap();
+    assert!(out.schema.contains("v REAL"), "{}", out.schema);
+    assert!(out.data.is_empty(), "{}", out.data);
 }

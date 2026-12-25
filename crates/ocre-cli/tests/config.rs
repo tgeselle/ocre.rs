@@ -19,7 +19,7 @@ fn reads_the_generated_file() {
     let config = app();
     assert_eq!(config.worker_name().unwrap(), "demo");
     assert_eq!(config.compatibility_date.as_deref(), Some("2026-09-01"));
-    assert_eq!(config.database_name().unwrap(), "demo");
+    assert_eq!(config.database_name().unwrap().as_deref(), Some("demo"));
     // Commented-out entries (MAIL_ADAPTER, EMAIL) are not bindings.
     let keys: Vec<_> = config.env.iter().map(|call| call.key.as_deref().unwrap()).collect();
     assert_eq!(keys, ["DB", "MAIL_FROM"]);
@@ -99,7 +99,7 @@ export default defineConfig({
 "#,
     );
     assert_eq!(config.worker_name().unwrap(), "shop");
-    assert_eq!(config.database_name().unwrap(), "shop");
+    assert_eq!(config.database_name().unwrap().as_deref(), Some("shop"));
     let keys: Vec<_> = config.env.iter().map(|call| call.key.as_deref().unwrap()).collect();
     assert_eq!(keys, ["DB", "JOBS", "NOTE"]);
     assert_eq!(config.binding("NOTE").unwrap().text(), Some("a \"quoted\" (value) with bindings.kv() inside"));
@@ -135,9 +135,7 @@ fn non_literal_values_fail_only_when_needed() {
 #[test]
 fn database_errors_show_the_canonical_form() {
     let missing = parse("export default defineConfig({ worker: { name: \"a\", env: {} } });");
-    let err = missing.database_name().unwrap_err();
-    assert_eq!(err.message, "cloudflare.config.ts has no D1 database bound to `DB`");
-    assert_eq!(err.hint.unwrap(), "add `DB: bindings.d1({ name: \"a\" }),` inside `worker.env`");
+    assert_eq!(missing.database_name().unwrap(), None);
     let wrong_kind = parse("export default defineConfig({ worker: { name: \"a\", env: { DB: bindings.kv() } } });");
     assert!(wrong_kind.database_name().unwrap_err().message.contains("cannot read"));
     assert!(wrong_kind.binding_field("DB", "name", "DB: ...").is_err());

@@ -81,12 +81,12 @@ fn assert_dev_secret(root: &std::path::Path) {
 }
 
 #[test]
-fn new_defaults_to_the_git_dependency() {
+fn new_defaults_to_the_crates_io_dependency() {
     let sandbox = Sandbox::new();
     let (report, ok) = sandbox.json(&["new", "shop"], &sandbox.work);
     assert!(ok, "{report}");
     let cargo = fs::read_to_string(sandbox.work.join("shop/Cargo.toml")).unwrap();
-    assert!(cargo.contains("ocre = { git = \"https://github.com/tgeselle/ocre.rs\" }"));
+    assert!(cargo.contains("ocre = { version = \"1\" }"), "{cargo}");
 }
 
 #[test]
@@ -620,7 +620,7 @@ fn commands_explain_a_missing_legacy_or_broken_config() {
 
     let config = "export default defineConfig({\n\tworker: {\n\t\tname: \"x\",\n\t\tenv: {},\n\t},\n});\n";
     fs::write(sandbox.work.join("cloudflare.config.ts"), config).unwrap();
-    let (report, _) = sandbox.json(&["g", "migration", "x"], &sandbox.work);
+    let (report, _) = sandbox.json(&["migrate"], &sandbox.work);
     assert_eq!(report["error"], "cloudflare.config.ts has no D1 database bound to `DB`");
 }
 

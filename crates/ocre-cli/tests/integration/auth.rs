@@ -178,8 +178,8 @@ fn auth_with_database_sessions_and_oauth() {
     assert_eq!(report["hint"], "--oauth accepts github, google (comma-separated)");
     assert!(snapshot(&other) == before);
 
-    // An existing rate limiter binding is kept; no .dev.vars is fine.
-    fs::remove_file(other.join(".dev.vars")).unwrap();
+    // An existing rate limiter binding is kept; pre-existing OAuth vars are not duplicated.
+    fs::write(other.join(".dev.vars"), "GITHUB_CLIENT_ID=existing\n").unwrap();
     let config = read(&other, "cloudflare.config.ts").replace(
         "// ocre:env",
         "AUTH_RATE_LIMITER: bindings.rateLimit({ namespace: \"7\", simple: { limit: 5, period: 10 } }),\n\t\t\t// ocre:env",
@@ -188,7 +188,7 @@ fn auth_with_database_sessions_and_oauth() {
     let (report, ok) = sandbox.json(&["g", "auth", "--oauth", "github"], &other);
     assert!(ok, "{report}");
     assert_eq!(read(&other, "cloudflare.config.ts"), config);
-    assert!(!other.join(".dev.vars").exists());
+    assert_eq!(read(&other, ".dev.vars"), "GITHUB_CLIENT_ID=existing\n");
 }
 
 #[test]

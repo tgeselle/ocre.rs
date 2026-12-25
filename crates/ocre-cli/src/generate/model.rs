@@ -60,6 +60,7 @@ fn add_model(
     many: &[String],
     command: &str,
 ) -> Result<(), CliError> {
+    super::ensure_database_binding(edits)?;
     for field in fields {
         let Some(enumeration) = &field.enumeration else { continue };
         let own = [names.model.clone(), format!("New{}", names.model), format!("{}Changes", names.model)];

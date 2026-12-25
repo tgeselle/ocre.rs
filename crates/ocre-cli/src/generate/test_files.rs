@@ -72,12 +72,14 @@ fn ensure_test_dependency(edits: &mut Edits) -> Result<(), CliError> {
     if cargo_toml.lines().any(|line| line.starts_with("ocre = {") && line.contains("\"testing\"")) {
         return Ok(());
     }
-    let ocre =
-        cargo_toml.lines().find(|line| line.starts_with("ocre = {") && line.ends_with('}')).ok_or_else(|| {
-            CliError::new("Cargo.toml has no one-line `ocre = { ... }` dependency")
-                .hint("declare Ocre as `ocre = { ... }` on one line under [dependencies], then run the command again")
-        })?;
-    let line = format!("{}, features = [\"testing\"] }}", ocre.trim_end_matches('}').trim_end());
+    let line = if let Some(ocre) = cargo_toml.lines().find(|line| line.starts_with("ocre = {") && line.ends_with('}')) {
+        format!("{}, features = [\"testing\"] }}", ocre.trim_end_matches('}').trim_end())
+    } else if let Some(version) = cargo_toml.lines().find_map(super::shorthand_ocre_version) {
+        format!("ocre = {{ version = \"{version}\", features = [\"testing\"] }}")
+    } else {
+        return Err(CliError::new("Cargo.toml has no one-line `ocre = { ... }` dependency")
+            .hint("declare Ocre as `ocre = { ... }` on one line under [dependencies], then run the command again"));
+    };
     let updated = match insert_after_marker(&cargo_toml, "[dev-dependencies]", &line) {
         Some(updated) => updated,
         None => format!("{}\n[dev-dependencies]\n{line}\n", cargo_toml.trim_end()),

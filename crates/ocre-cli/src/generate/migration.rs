@@ -22,6 +22,7 @@ pub fn migration(project: &Project, name: &str, specs: &[String]) -> CliResult {
         );
     }
     let mut edits = Edits::new(project);
+    super::ensure_database_binding(&mut edits)?;
     let (sql, model_changes) = match structural(name, specs, &|| edits.read(SCHEMA))? {
         Some(inferred) => inferred,
         None => {

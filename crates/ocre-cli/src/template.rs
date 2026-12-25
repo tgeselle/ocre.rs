@@ -137,7 +137,7 @@ fn split(line: &str) -> Option<Vec<String>> {
     let mut current = String::new();
     let mut in_word = false;
     let mut quote: Option<char> = None;
-    for c in line.chars() {
+    for c in line.chars().chain(std::iter::once(' ')) {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (Some(_), c) => current.push(c),
@@ -157,13 +157,7 @@ fn split(line: &str) -> Option<Vec<String>> {
             }
         }
     }
-    if quote.is_some() {
-        return None;
-    }
-    if in_word {
-        words.push(current);
-    }
-    Some(words)
+    quote.is_none().then_some(words)
 }
 
 /// `ocre template <path or URL>`: applies a template to the current app.

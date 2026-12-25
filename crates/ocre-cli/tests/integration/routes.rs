@@ -160,8 +160,11 @@ fn routes() -> Router<Ctx> {
         r#"pub fn routes() -> Router { Router::new().route("/", get(root)).route("/items", get(items)).nest("/deep", crate::api::routes()) }"#,
     )
     .unwrap();
-    fs::write(src.join("shop.rs"), r#"pub fn routes() -> Router { Router::new().merge(crate::admin::routes()) }"#)
-        .unwrap();
+    fs::write(
+        src.join("shop.rs"),
+        "pub fn routes() -> Router { Router::new().merge(crate::admin::routes()) }\nconst S: &str = \"\\",
+    )
+    .unwrap();
 
     assert_eq!(
         routes(&sandbox, &[], &root),

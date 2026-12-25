@@ -1001,3 +1001,85 @@ fn test_e2e_copies_store_secrets_into_the_test_state() {
             .to_owned()
     ));
 }
+
+#[test]
+fn stateless_no_db_app_and_prerender_lifecycle() {
+    let mut sandbox = Sandbox::new();
+    // Rejects starters that require D1.
+    let bad = fails(&sandbox, &["new", "bad", "--no-db", "--starter", "blog"], &sandbox.work);
+    assert!(bad["error"].as_str().unwrap().contains("--no-db"), "{bad}");
+
+    let root = sandbox.new_app("site", &["--no-db"]);
+    assert!(!root.join("migrations").exists(), "no migrations dir for --no-db");
+    assert!(!fs::read_to_string(root.join("cloudflare.config.ts")).unwrap().contains("bindings.d1"));
+    assert!(!fs::read_to_string(root.join("Cargo.toml")).unwrap().contains("\"d1\""));
+
+    // `ocre prerender` errors until `ocre g prerender` creates src/bin/prerender.rs.
+    let err = fails(&sandbox, &["prerender"], &root);
+    assert_eq!(err["error"], "src/bin/prerender.rs not found in this app");
+
+    ok(&sandbox, &["g", "prerender"], &root);
+    sandbox.script(
+        "cargo",
+        "#!/bin/sh\necho \"cargo $*\" >> \"$FAKE_CF_STATE/calls.log\"\nif [ -e \"$FAKE_CF_STATE/prerender_fails\" ]; then exit 1; fi\nexit 0\n",
+    );
+    fake_rustc(&sandbox, true);
+
+    // Human and JSON `ocre prerender`, plus failure.
+    let out = sandbox.ocre(&["prerender"], &root);
+    assert!(out.status.success(), "{}", text(&out).1);
+    let report = ok(&sandbox, &["prerender"], &root);
+    assert_eq!(report["ran"], json!(["prerendered static pages into public/"]));
+    sandbox.set("prerender_fails");
+    let err = fails(&sandbox, &["prerender"], &root);
+    assert!(err["error"].as_str().unwrap().contains("cargo run --bin prerender"), "{err}");
+    unset(&sandbox, "prerender_fails");
+
+    // DB-less `dev`, `deploy` (with transient 503 retry), and `test --e2e --port 0 -- --test-threads=2`.
+    sandbox.clear_calls();
+    let dev = ok(&sandbox, &["dev"], &root);
+    assert_eq!(dev["ran"], json!(["prerendered static pages into public/"]));
+    assert!(!sandbox.calls().iter().any(|c| c.contains("d1 migrations")), "{:?}", sandbox.calls());
+
+    sandbox.login_as(&[("acc1", "Personal")]);
+    sandbox.set("retry_503_once");
+    sandbox.clear_calls();
+    let deployed = ok(&sandbox, &["deploy"], &root);
+    assert!(deployed["url"].as_str().unwrap().contains("workers.dev"), "{deployed}");
+    assert!(!sandbox.calls().iter().any(|c| c.starts_with("cf d1 ")), "{:?}", sandbox.calls());
+    assert!(
+        sandbox.calls().iter().filter(|c| c.as_str() == "cf workers secrets list --worker site").count() == 2,
+        "{:?}",
+        sandbox.calls()
+    );
+
+    sandbox.clear_calls();
+    let tested = ok(&sandbox, &["test", "--e2e", "--port", "0", "--", "--test-threads=2"], &root);
+    assert!(tested["ran"].as_array().unwrap().contains(&json!("prerendered static pages into public/")));
+    assert!(!tested["ran"].as_array().unwrap().iter().any(|v| v.as_str().unwrap().contains("test database")));
+
+    // DB-less `doctor`: no migrations check; `edge_fetch` does not trigger KV cache binding; `ctx.db(` fails DB binding.
+    fs::write(root.join("src/edge.rs"), "fn f() { let _ = ocre::cache::edge_fetch; }\n").unwrap();
+    let doc = ok(&sandbox, &["doctor"], &root);
+    assert!(!has_check(&doc, "migrations"));
+    assert!(!has_check(&doc, "cache binding"));
+    assert!(!has_check(&doc, "database binding"));
+    fs::write(root.join("src/db_use.rs"), "fn f(ctx: ocre::Ctx) { let _ = ctx.db(); }\n").unwrap();
+    let doc = fails(&sandbox, &["doctor"], &root);
+    assert_eq!(check(&doc, "database binding")["status"], "fail");
+
+    // `ocre doctor` reports a legacy wrangler.toml directory as a failed config check.
+    let legacy = sandbox.work.join("legacy");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.join("wrangler.toml"), "name = \"old\"\n").unwrap();
+    let legacy_doc = fails(&sandbox, &["doctor"], &legacy);
+    assert_eq!(check(&legacy_doc, "config")["status"], "fail");
+
+    // Missing `cargo` gives a clear hint from `ocre prerender` and fails `cargo` template lines.
+    sandbox.remove_tool("cargo");
+    sandbox.isolate_path();
+    let err = fails(&sandbox, &["prerender"], &root);
+    assert!(err["error"].as_str().unwrap().starts_with("could not run cargo"), "{err}");
+    fs::write(root.join("add.ocre"), "cargo add serde\n").unwrap();
+    assert!(!sandbox.json(&["template", "add.ocre"], &root).1);
+}

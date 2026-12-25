@@ -1742,7 +1742,7 @@ fn generated_app_uses_the_newer_backend_features_on_workerd() {
     // Read replicas: a write answers with the session's bookmark; reads carry none.
     let created = post(&server, "/e2e/posts", &[]);
     assert_eq!((created.status, created.body.as_str()), (200, "1"), "{}", created.body);
-    assert!(created.cookie.starts_with("ocre_d1_db="), "{:?}", created.headers);
+    assert!(created.cookie.starts_with("_d1_db="), "{:?}", created.headers);
     let listed = send(&server, "GET", "/comments", &[("cookie", &created.cookie)], &[]);
     assert_eq!(listed.status, 200);
     assert!(listed.headers.get("set-cookie").is_none(), "a read keeps responses cacheable");
@@ -1787,7 +1787,7 @@ fn generated_app_uses_the_newer_backend_features_on_workerd() {
     assert_eq!(embed.status, 200, "{}", embed.body);
     let url = serde_json::from_str::<serde_json::Value>(&embed.body).unwrap()["url"].as_str().unwrap().to_owned();
     assert_eq!(download(&server, &url, &[]).2, png);
-    assert!(get(&server, "/ocre/direct-upload.js").body.contains("trix-attachment-add"));
+    assert!(get(&server, "/direct-upload.js").body.contains("trix-attachment-add"));
 
     // Cookies, events, cache clearing.
     let set = post(&server, "/e2e/cookies", &[]);
@@ -2017,4 +2017,104 @@ fn generated_app_uses_storage_http_webhooks_alerts_and_localized_pages_on_worker
     assert_eq!((preferred.status, preferred.location.as_str()), (303, "/fr/blog"));
     assert_eq!(get(&server, "/blog/nope").status, 404);
     assert_eq!(get(&server, "/de/blog").status, 404);
+}
+
+const E2E_HYBRID_ROUTES: &str = r#"
+async fn cached(
+    axum::extract::State(ctx): axum::extract::State<Ctx>,
+) -> Result<axum::response::Response> {
+    use std::time::Duration;
+    use axum::response::IntoResponse;
+    use ocre::cache::CacheControl;
+    ocre::cache::edge_fetch(&ctx, "https://example.com/api/cached", || async {
+        Ok((
+            CacheControl::public(Duration::from_secs(60))
+                .s_maxage(Duration::from_secs(300))
+                .stale_if_error(Duration::from_secs(3600)),
+            CacheControl::public(Duration::from_secs(300)).for_cdn(),
+            "edge-body",
+        )
+            .into_response())
+    })
+    .await
+}
+
+async fn set_session(session: ocre::Session) -> Result<axum::response::Redirect> {
+    session.insert("theme", "dark")?;
+    Ok(axum::response::Redirect::to("/up"))
+}
+"#;
+
+#[test]
+#[ignore = "builds WebAssembly and runs cf dev; run with --ignored"]
+fn stateless_hybrid_app_prerenders_and_serves_cdn_headers_on_workerd() {
+    let sandbox = Sandbox::new();
+    sandbox.use_real_cloudflare();
+    let root = sandbox.new_app("e2e-hybrid", &["--no-db"]);
+    assert!(!std::fs::read_to_string(root.join("cloudflare.config.ts")).unwrap().contains("bindings.d1"));
+
+    let (report, ok) = sandbox.json(&["g", "prerender"], &root);
+    assert!(ok, "{report}");
+    let prerender = std::fs::read_to_string(root.join("src/bin/prerender.rs")).unwrap().replace(
+        "site.template(\"/404.html\", &NotFoundView)?;",
+        r#"site.template("/404.html", &NotFoundView)?;
+    site.page("/about", "<h1>About</h1>")?;
+    let mut sitemap = ocre::seo::Sitemap::new();
+    sitemap.add(ocre::seo::SitemapUrl { loc: "https://example.com/about".into(), ..ocre::seo::SitemapUrl::default() });
+    site.sitemap(&sitemap)?;
+    let llms = ocre::seo::LlmsTxt::new("Hybrid", "Static plus Worker.");
+    site.llms_txt(&llms)?;"#,
+    );
+    std::fs::write(root.join("src/bin/prerender.rs"), prerender).unwrap();
+
+    let lib = std::fs::read_to_string(root.join("src/lib.rs"))
+        .unwrap()
+        .replace(
+            "// ocre:routes",
+            "// ocre:routes\n        .route(\"/api/cached\", get(cached))\n        .route(\"/api/session\", axum::routing::post(set_session))",
+        )
+        + E2E_HYBRID_ROUTES;
+    std::fs::write(root.join("src/lib.rs"), lib).unwrap();
+
+    // Custom session cookie name: zero framework prefix in Set-Cookie.
+    let vars = std::fs::read_to_string(root.join(".dev.vars")).unwrap();
+    std::fs::write(root.join(".dev.vars"), format!("{vars}SESSION_COOKIE=sid\n")).unwrap();
+
+    // `ocre dev` runs `ocre prerender` automatically before starting workerd.
+    let server = start(&sandbox, &root);
+
+    // Pre-rendered static files served from public/.
+    let home = get(&server, "/");
+    assert_eq!(home.status, 200);
+    assert!(home.body.contains("<h1>e2e-hybrid</h1>"), "{}", home.body);
+    let about = get(&server, "/about");
+    assert_eq!((about.status, about.body.as_str()), (200, "<h1>About</h1>"));
+    let sitemap = get(&server, "/sitemap.xml");
+    assert!(sitemap.status == 200 && sitemap.body.contains("https://example.com/about"), "{}", sitemap.body);
+    let llms = get(&server, "/llms.txt");
+    assert!(llms.status == 200 && llms.body.contains("# Hybrid"), "{}", llms.body);
+
+    // Dynamic routes coexist on the same Worker without D1.
+    let up = get(&server, "/up");
+    assert_eq!((up.status, up.body.as_str()), (200, "OK"));
+    let cached = get(&server, "/api/cached");
+    assert_eq!((cached.status, cached.body.as_str()), (200, "edge-body"));
+    assert_eq!(
+        cached.headers["cache-control"].to_str().unwrap(),
+        "public, max-age=60, s-maxage=300, stale-if-error=3600"
+    );
+    assert_eq!(cached.headers["cdn-cache-control"].to_str().unwrap(), "public, max-age=300");
+
+    let flashed = post(&server, "/api/session", &[]);
+    assert_eq!((flashed.status, flashed.location.as_str()), (303, "/up"));
+    assert!(flashed.cookie.starts_with("sid="), "custom session cookie: {}", flashed.cookie);
+    assert!(!flashed.cookie.contains("ocre"), "no framework name in cookie: {}", flashed.cookie);
+
+    drop(server);
+
+    // Stateless `cf deploy --dry-run` builds cleanly without D1.
+    let output =
+        app_command(&root, "cf").args(["deploy", "--dry-run"]).env("CF_SEND_TELEMETRY", "false").output().unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "cf deploy --dry-run:\n{stdout}\n{stderr}");
 }

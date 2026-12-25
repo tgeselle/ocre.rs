@@ -64,6 +64,8 @@ fn records_name_the_typed_command() {
     assert!(record.is_empty());
     let mut record = Record::new("generate x", &args(&["g", "x", "Blog Post!"]));
     record.created("a", "");
+    record.updated("same", "unchanged", "unchanged");
+    assert!(record.updated.is_empty());
     let root = std::env::temp_dir().join(format!("ocre-record-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(record.save(&root).unwrap(), ".ocre/generated/0001_x_blog_post_.json");

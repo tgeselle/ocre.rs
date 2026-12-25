@@ -28,12 +28,22 @@ pub fn pin(command: &mut Command, root: &Path) {
     if std::env::var_os(VARIABLE).is_some() {
         return;
     }
+    pin_with(command, root, cache_root(), target(), release_url);
+}
+
+fn pin_with(
+    command: &mut Command,
+    root: &Path,
+    cache: Option<PathBuf>,
+    target: Option<&str>,
+    url_for: fn(&str, &str) -> String,
+) {
     let Some(version) = std::fs::read_to_string(root.join("Cargo.lock")).ok().and_then(|lock| locked_version(&lock))
     else {
         return;
     };
-    let (Some(cache), Some(target)) = (cache_root(), target()) else { return };
-    match install(&cache, &version, target, &release_url(&version, target)) {
+    let (Some(cache), Some(target)) = (cache, target) else { return };
+    match install(&cache, &version, target, &url_for(&version, target)) {
         Ok(cli) => {
             command.env(VARIABLE, cli);
         }
@@ -62,19 +72,22 @@ fn locked_version(lock: &str) -> Option<String> {
 /// Where Ocre keeps its copies: the user's cache directory.
 fn cache_root() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let base = if cfg!(target_os = "macos") {
-        var("HOME")?.join("Library/Caches")
-    } else if cfg!(windows) {
-        var("LOCALAPPDATA")?
-    } else {
-        var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache")))?
-    };
+    #[cfg(target_os = "macos")]
+    let base = var("HOME")?.join("Library/Caches");
+    #[cfg(windows)]
+    let base = var("LOCALAPPDATA")?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let base = var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache")))?;
     Some(base.join("ocre").join("wasm-bindgen"))
 }
 
 /// The release archive's target for this machine, as worker-build picks it.
 fn target() -> Option<&'static str> {
-    Some(match (std::env::consts::OS, std::env::consts::ARCH) {
+    target_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn target_for(os: &str, arch: &str) -> Option<&'static str> {
+    Some(match (os, arch) {
         ("macos", "aarch64") => "aarch64-apple-darwin",
         ("macos", "x86_64") => "x86_64-apple-darwin",
         ("linux" | "freebsd" | "netbsd" | "openbsd" | "android", "aarch64") => "aarch64-unknown-linux-musl",
@@ -112,14 +125,18 @@ fn install(cache: &Path, version: &str, target: &str, url: &str) -> io::Result<P
                 return Err(io::Error::other(format!("no {} in {url}", unpacked.display())));
             }
             std::fs::remove_file(staging.join("archive.tar.gz"))?;
-            // Lost to another build that placed the same version meanwhile: its copy is as good.
-            match std::fs::rename(&staging, &home) {
-                Err(_) if cli.is_file() => Ok(()),
-                moved => moved,
-            }
+            place_dir(&staging, &home, &cli)
         });
     let _ = std::fs::remove_dir_all(&staging);
     placed.map(|()| cli)
+}
+
+/// Moves `staging` into `home`; if another build won the race and `cli` is already there, succeeds.
+fn place_dir(staging: &Path, home: &Path, cli: &Path) -> io::Result<()> {
+    match std::fs::rename(staging, home) {
+        Err(_) if cli.is_file() => Ok(()),
+        moved => moved,
+    }
 }
 
 fn download(url: &str, to: &Path) -> io::Result<()> {
@@ -202,6 +219,94 @@ mod tests {
         let left: Vec<String> =
             std::fs::read_dir(&cache).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert!(left.iter().all(|name| !name.starts_with('.') && !name.contains("0.2.131")), "{left:?}");
+
+        // Serve a real archive over local HTTP to cover download + unpack + rename.
+        let serve = |bytes: Vec<u8>| -> String {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&bytes);
+            });
+            format!("http://127.0.0.1:{port}/archive.tar.gz")
+        };
+
+        let archive_bytes = std::fs::read(&old).unwrap();
+        let downloaded = install(&cache, "0.2.132", "test", &serve(archive_bytes)).unwrap();
+        assert_eq!(std::fs::read_to_string(&downloaded).unwrap(), "cli 0.2.129");
+
+        // Lost race: staging rename fails against an existing home containing cli -> Ok.
+        let race_staging = cache.join(".race-staging");
+        std::fs::create_dir_all(&race_staging).unwrap();
+        place_dir(&race_staging, first.parent().unwrap(), &first).unwrap();
+        let _ = std::fs::remove_dir_all(&race_staging);
+
+        // Archive missing the expected binary fails cleanly.
+        let empty_top = dir.join("wasm-bindgen-empty-test");
+        std::fs::create_dir_all(&empty_top).unwrap();
+        std::fs::write(empty_top.join("README.md"), "no bin").unwrap();
+        let empty_tar = dir.join("empty.tar.gz");
+        assert!(
+            Command::new("tar")
+                .arg("-czf")
+                .arg(&empty_tar)
+                .arg("-C")
+                .arg(&dir)
+                .arg("wasm-bindgen-empty-test")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(install(&cache, "0.2.133", "test", &serve(std::fs::read(&empty_tar).unwrap())).is_err());
+
+        // Corrupt archive makes tar fail.
+        assert!(install(&cache, "0.2.134", "test", &serve(b"not a gzip".to_vec())).is_err());
+
+        // Helpers and `pin` / `pin_with` paths.
+        assert!(cache_root().is_some());
+        assert!(target().is_some());
+        assert_eq!(target_for("macos", "aarch64"), Some("aarch64-apple-darwin"));
+        assert_eq!(target_for("macos", "x86_64"), Some("x86_64-apple-darwin"));
+        assert_eq!(target_for("linux", "aarch64"), Some("aarch64-unknown-linux-musl"));
+        assert_eq!(target_for("linux", "x86_64"), Some("x86_64-unknown-linux-musl"));
+        assert_eq!(target_for("windows", "x86_64"), Some("x86_64-pc-windows-msvc"));
+        assert_eq!(target_for("plan9", "riscv64"), None);
+        assert!(release_url("0.2.129", "aarch64-apple-darwin").ends_with("0.2.129-aarch64-apple-darwin.tar.gz"));
+
+        let mut cmd = Command::new("true");
+        pin(&mut cmd, &dir); // no Cargo.lock -> early return
+        let app = dir.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("Cargo.lock"), "[[package]]\nname = \"wasm-bindgen\"\nversion = \"0.2.129\"\n")
+            .unwrap();
+        pin_with(&mut cmd, &app, None, Some("test"), release_url);
+        pin_with(&mut cmd, &app, Some(cache.clone()), Some("test"), release_url);
+        let env_set = cmd.get_envs().any(|(k, v)| k == VARIABLE && v == Some(first.as_os_str()));
+        assert!(env_set, "pin_with sets WASM_BINDGEN_BIN to the cached CLI");
+
+        // Error during install falls back to stderr without panicking.
+        std::fs::write(app.join("Cargo.lock"), "[[package]]\nname = \"wasm-bindgen\"\nversion = \"0.2.999\"\n")
+            .unwrap();
+        let mut cmd2 = Command::new("true");
+        fn fail_url(_: &str, _: &str) -> String {
+            "http://127.0.0.1:1/fail".to_owned()
+        }
+        pin_with(&mut cmd2, &app, Some(cache.clone()), Some("test"), fail_url);
+        assert_eq!(cmd2.get_envs().count(), 0);
+
+        // When VARIABLE is already set, pin() returns immediately.
+        let mut cmd3 = Command::new("true");
+        // SAFETY: single-threaded check of env var override, restored immediately.
+        unsafe { std::env::set_var(VARIABLE, "/custom/wasm-bindgen") };
+        pin(&mut cmd3, &app);
+        unsafe { std::env::remove_var(VARIABLE) };
+        assert_eq!(cmd3.get_envs().count(), 0);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

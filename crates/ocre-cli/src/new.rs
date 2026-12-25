@@ -23,7 +23,8 @@ use crate::{
     template::Template,
 };
 
-const OCRE_GIT: &str = "https://github.com/tgeselle/ocre.rs";
+/// Default `ocre` dependency version written into new apps.
+const OCRE_VERSION: &str = "1";
 /// Documentation site, linked from the app's AGENTS.md (`__DOCS_URL__`). Also
 /// `DEFAULT_BASE_URL` in docs/tool/src/main.rs: change both together.
 pub(crate) const DOCS_URL: &str = "https://ocre.rs";
@@ -56,6 +57,7 @@ const HTML_FILES: &[(&str, &str)] = &[
 const API_FILES: &[(&str, &str)] = &[("src/lib.rs", include_str!("../templates/new/lib_api.rs"))];
 
 const ASKAMA_DEP: &str = "askama = \"0.16.1\"\n";
+const DB_BINDING_BLOCK: &str = "\t\t\t// The first `ocre deploy` creates this database; no id needed.\n\t\t\tDB: bindings.d1({ name: \"__APP_NAME__\" }),\n";
 const API_METADATA: &str = "\n[package.metadata.ocre]\n# JSON only: `ocre g scaffold` generates APIs, Ocre's `html` feature is off.\nmode = \"api\"\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -75,6 +77,7 @@ pub struct NewArgs {
     pub name: Option<String>,
     pub ocre_path: Option<PathBuf>,
     pub api: Option<bool>,
+    pub no_db: bool,
     pub starter: Option<Starter>,
     pub account_id: Option<String>,
     pub git: Option<bool>,
@@ -113,6 +116,7 @@ fn run_with_flags(args: NewArgs, cwd: &Path, json: bool) -> CliResult {
         args.git.unwrap_or(false),
         args.account_id,
     )?;
+    plan.set_no_db(args.no_db)?;
     plan.template = args.template.map(|source| Template::load(&source, cwd)).transpose()?;
     plan.install = args.install;
     let echo = Echo::for_json(json);
@@ -140,6 +144,7 @@ pub struct Plan {
     pub root: PathBuf,
     ocre_dep: String,
     pub api: bool,
+    pub no_db: bool,
     pub starter: Starter,
     pub git: bool,
     pub account_id: Option<String>,
@@ -173,7 +178,7 @@ impl Plan {
                 })?;
                 format!("path = {:?}", path.display().to_string())
             }
-            None => format!("git = \"{OCRE_GIT}\""),
+            None => format!("version = \"{OCRE_VERSION}\""),
         };
         let ocre_dep = if api {
             format!("ocre = {{ {source}, default-features = false }}")
@@ -188,12 +193,23 @@ impl Plan {
             root: cwd.join(name),
             ocre_dep,
             api,
+            no_db: false,
             starter,
             git,
             account_id,
             template: None,
             install: true,
         })
+    }
+
+    /// Marks the app as stateless (no D1 binding, no `migrations/` directory).
+    pub fn set_no_db(&mut self, no_db: bool) -> Result<(), CliError> {
+        if no_db && self.starter != Starter::Empty {
+            return Err(CliError::new("the blog and qa starters need a D1 database; they cannot be used with --no-db")
+                .hint("drop --no-db, or use `--starter empty` for a stateless app"));
+        }
+        self.no_db = no_db;
+        Ok(())
     }
 
     pub fn create(&self) -> CliResult {
@@ -207,8 +223,16 @@ impl Plan {
         let kind_files = if self.api { API_FILES } else { HTML_FILES };
         let test_dep = test_dependency(&self.ocre_dep);
         for (relative, template) in FILES.iter().chain(kind_files) {
+            if self.no_db && *relative == "migrations/.gitkeep" {
+                continue;
+            }
             let path = self.root.join(relative);
             std::fs::create_dir_all(path.parent().expect("file paths have a parent"))?;
+            let template = if self.no_db && *relative == config::FILE {
+                template.replace(DB_BINDING_BLOCK, "")
+            } else {
+                (*template).to_owned()
+            };
             let mut contents = template
                 .replace("__APP_NAME__", name)
                 .replace("__OCRE_DEP__", &self.ocre_dep)
@@ -217,10 +241,19 @@ impl Plan {
                 .replace("__CF_VERSION__", CF_VERSION)
                 .replace("__WRANGLER_VERSION__", WRANGLER_VERSION)
                 .replace("__TYPESCRIPT_VERSION__", TYPESCRIPT_VERSION);
-            match (*relative, &self.account_id) {
-                (config::FILE, Some(id)) => contents = config::with_account_id(&contents, id),
-                ("Cargo.toml", _) if self.api => contents = contents.replace(ASKAMA_DEP, "") + API_METADATA,
-                _ => {}
+            if *relative == config::FILE
+                && let Some(id) = &self.account_id
+            {
+                contents = config::with_account_id(&contents, id);
+            }
+            if *relative == "Cargo.toml" {
+                if self.no_db {
+                    contents =
+                        contents.replace(r#"features = ["http", "axum", "d1"]"#, r#"features = ["http", "axum"]"#);
+                }
+                if self.api {
+                    contents = contents.replace(ASKAMA_DEP, "") + API_METADATA;
+                }
             }
             std::fs::write(&path, contents)?;
             report.created.push(format!("{name}/{relative}"));

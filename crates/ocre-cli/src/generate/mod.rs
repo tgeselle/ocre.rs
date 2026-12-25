@@ -22,6 +22,7 @@ mod mailbox;
 mod mailer;
 mod migration;
 mod model;
+mod prerender;
 mod public_id;
 mod push;
 mod pwa;
@@ -54,6 +55,7 @@ pub use mailbox::mailbox;
 pub use mailer::mailer;
 pub use migration::migration;
 pub use model::model;
+pub use prerender::prerender;
 pub use push::push;
 pub use pwa::pwa;
 pub use scaffold::scaffold;
@@ -299,11 +301,31 @@ pub(crate) fn register_routes(edits: &mut Edits, module: &str) -> Result<(), Cli
     Ok(())
 }
 
-/// Turns on Ocre's `feature` in the one-line `ocre = { ... }` dependency of
-/// Cargo.toml; unchanged when it is already on.
+/// Ensures `DB: bindings.d1({ name: "<worker>" }),` exists in cloudflare.config.ts
+/// (and `worker`'s `d1` feature in Cargo.toml) when a database generator runs in a `--no-db` app.
+pub(crate) fn ensure_database_binding(edits: &mut Edits) -> Result<(), CliError> {
+    let config = read_config(edits)?;
+    if config.binding("DB").is_none() {
+        let worker = config.worker_name()?.to_owned();
+        let updated = config.insert(config::ENV_MARKER, &format!("DB: bindings.d1({{ name: \"{worker}\" }}),"))?;
+        edits.update(config::FILE, updated);
+    }
+    if let Some(cargo) = edits.read("Cargo.toml")?
+        && cargo.contains(r#"features = ["http", "axum"]"#)
+    {
+        edits.update(
+            "Cargo.toml",
+            cargo.replace(r#"features = ["http", "axum"]"#, r#"features = ["http", "axum", "d1"]"#),
+        );
+    }
+    Ok(())
+}
+
+/// Turns on Ocre's `feature` in the one-line `ocre = ...` dependency of
+/// Cargo.toml (either `ocre = { ... }` or `ocre = "1"` shorthand); unchanged when it is already on.
 pub(crate) fn with_ocre_feature(cargo_toml: &str, feature: &str) -> Result<String, CliError> {
     let quoted = format!("\"{feature}\"");
-    let mut out = String::with_capacity(cargo_toml.len() + quoted.len() + 16);
+    let mut out = String::with_capacity(cargo_toml.len() + quoted.len() + 24);
     let mut found = false;
     for line in cargo_toml.lines() {
         // The first one is the [dependencies] entry; the [dev-dependencies] one
@@ -318,6 +340,9 @@ pub(crate) fn with_ocre_feature(cargo_toml: &str, feature: &str) -> Result<Strin
                 write!(out, "{}, features = [{quoted}] }}", line.trim_end_matches('}').trim_end())
                     .expect("writing to a String");
             }
+        } else if !found && let Some(version) = shorthand_ocre_version(line) {
+            found = true;
+            write!(out, "ocre = {{ version = \"{version}\", features = [{quoted}] }}").expect("writing to a String");
         } else {
             out.push_str(line);
         }
@@ -329,6 +354,12 @@ pub(crate) fn with_ocre_feature(cargo_toml: &str, feature: &str) -> Result<Strin
         Err(CliError::new("Cargo.toml has no one-line `ocre = { ... }` dependency")
             .hint("declare Ocre as `ocre = { ... }` on one line under [dependencies], then run the command again"))
     }
+}
+
+/// `"1.0"` from `ocre = "1.0"`.
+pub(crate) fn shorthand_ocre_version(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("ocre = \"")?.strip_suffix('"')?;
+    (!rest.is_empty() && !rest.contains('"')).then_some(rest)
 }
 
 #[cfg(test)]

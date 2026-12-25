@@ -77,6 +77,7 @@ pub fn new_app(args: NewArgs, cwd: &Path) -> CliResult {
     };
 
     let mut plan = Plan::new(cwd, &name, args.ocre_path.as_deref(), api, starter, git, account_id)?;
+    plan.set_no_db(args.no_db)?;
     plan.template = args.template.map(|source| Template::load(&source, cwd)).transpose()?;
     plan.install = args.install;
     let mut report = step("Creating your app", &format!("Created {name}/"), || plan.create())?;

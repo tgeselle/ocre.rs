@@ -26,6 +26,7 @@ pub fn webhook(project: &Project, name: &str, standard: bool) -> CliResult {
     let secret_name = format!("{}_WEBHOOK_SECRET", name.to_uppercase());
     let command = format!("ocre g webhook {name}{}", if standard { " --standard" } else { "" });
     let mut edits = Edits::new(project);
+    super::ensure_database_binding(&mut edits)?;
     edits.create(&format!("src/{name}_webhook.rs"), handler(name, &secret_name, standard, &command))?;
     edits.create(&format!("tests/{name}_webhook.rs"), tests(name, &secret_name, standard, &command))?;
     let new_table = !edits.has_create_migration("webhook_events")?;

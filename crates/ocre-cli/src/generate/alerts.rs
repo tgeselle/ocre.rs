@@ -7,6 +7,7 @@ use crate::{CliResult, output::CliError, project::Project};
 
 pub fn alerts(project: &Project) -> CliResult {
     let mut edits = Edits::new(project);
+    super::ensure_database_binding(&mut edits)?;
     if edits.has_create_migration("alerts")? {
         return Err(CliError::new("this app already has the alerts table")
             .hint("nothing to generate: call ocre::alerts::record(&ctx, Alert::new(\"reason\")).await"));

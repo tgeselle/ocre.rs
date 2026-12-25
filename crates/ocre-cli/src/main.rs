@@ -22,6 +22,7 @@ mod new;
 mod notes;
 mod output;
 mod pg_import;
+mod prerender;
 mod project;
 mod routes;
 mod schedules;
@@ -70,6 +71,9 @@ enum Command {
         /// HTML pages with askama and htmx, plus JSON APIs when generated.
         #[arg(long)]
         full_stack: bool,
+        /// Stateless app: no D1 database binding and no migrations/ directory.
+        #[arg(long)]
+        no_db: bool,
         /// Starter content.
         #[arg(long, value_enum)]
         starter: Option<Starter>,
@@ -167,6 +171,8 @@ enum Command {
     },
     /// Deploy to Cloudflare and apply remote migrations.
     Deploy,
+    /// Run `src/bin/prerender.rs` to pre-render static pages into `public/` for Workers Static Assets.
+    Prerender,
     /// Stream the deployed Worker's live logs (`wrangler tail`): each request,
     /// its console lines (`ctx.log()`, Ocre's `[ocre]` errors) and uncaught
     /// exceptions, as they happen. Ctrl-C stops. Stored logs are in the
@@ -292,7 +298,7 @@ enum Command {
         /// Also run the request tests and tests/e2e.sh against a local server.
         #[arg(long)]
         e2e: bool,
-        /// Port of the server started for --e2e.
+        /// Port of the server started for --e2e (0 picks a free port).
         #[arg(long, default_value_t = 8788)]
         port: u16,
         /// Arguments passed to `cargo test` (after `--`).
@@ -561,6 +567,11 @@ enum GenerateCommand {
     ///
     /// Example: `ocre g pwa`.
     Pwa,
+    /// Build-time static site generation into `public/`: `src/bin/prerender.rs`
+    /// and `public/_headers` so static pages bypass the Worker (0 requests, 0 ms CPU).
+    ///
+    /// Example: `ocre g prerender`, then `ocre prerender`.
+    Prerender,
     /// `locales/<code>.yml` for each code, declared in `ocre::locales!(...)`
     /// in src/lib.rs. The first run sets up translations: its first code is
     /// the default locale, and routes() gets the `I18n` extractor's layer.
@@ -807,6 +818,7 @@ fn main() -> ExitCode {
             name,
             api,
             full_stack,
+            no_db,
             starter,
             login,
             no_login,
@@ -824,6 +836,7 @@ fn main() -> ExitCode {
                 name,
                 ocre_path,
                 api: toggle(api, full_stack),
+                no_db,
                 starter,
                 account_id,
                 git: toggle(git, no_git),
@@ -877,6 +890,7 @@ fn main() -> ExitCode {
         Command::Sql { query, remote } => db::sql(&query, remote, json),
         Command::Dev { port, cache, no_cache } => cloudflare::dev(port, toggle(cache, no_cache), json),
         Command::Deploy => cloudflare::deploy(json),
+        Command::Prerender => prerender::command(json),
         Command::Logs { format, status, search } => cloudflare::logs(&format, &status, search.as_deref(), json),
         Command::Secret => secret::run(),
         Command::PushKeys => secret::push_keys(),
@@ -954,6 +968,7 @@ fn generate_command(args: GenerateArgs) -> CliResult {
         GenerateCommand::SystemTest { name } => generate::system_test(project, &name),
         GenerateCommand::Ci => generate::ci(project),
         GenerateCommand::Pwa => generate::pwa(project),
+        GenerateCommand::Prerender => generate::prerender(project),
         GenerateCommand::Locale { codes } => generate::locale(project, &codes),
         GenerateCommand::Controller { name, actions, api, auth } => {
             generate::controller(project, &name, &actions, api, auth)
