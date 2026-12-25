@@ -315,9 +315,7 @@ pub(crate) fn ensure_installed(secret: &dyn Fn(&str) -> Option<String>) {
     let Ok(current) = session::checked_secret(secret(session::SECRET_KEY_BASE)) else { return };
     let Ok(previous) = session::previous_secrets(secret(session::SECRET_KEY_BASE_PREVIOUS)) else { return };
     let previous: Vec<&str> = previous.iter().map(String::as_str).collect();
-    if let Ok(encryptor) = Encryptor::new(&current, &previous) {
-        install(encryptor);
-    }
+    install(Encryptor::new(&current, &previous).expect("checked secrets meet length minimum"));
 }
 
 fn decrypt_for_serde<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {

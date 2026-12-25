@@ -14,7 +14,7 @@
 //! replica, other methods start on the primary, and later statements of the
 //! request see the earlier ones. After a request that wrote, the response
 //! sets a short-lived cookie holding the session's bookmark
-//! (`ocre_d1_<binding>`, 5 minutes); the visitor's next requests resume
+//! (`_d1_<binding>`, 5 minutes); the visitor's next requests resume
 //! from it, so a page shown after a form never misses the new row.
 //! Responses of read-only requests set no cookie and stay cacheable.
 //!
@@ -53,9 +53,9 @@ pub(crate) fn enabled(value: Option<&str>) -> bool {
     value.is_some_and(|value| value.trim().eq_ignore_ascii_case("on"))
 }
 
-/// The cookie holding the bookmark of the D1 binding `binding`: `ocre_d1_db` for `DB`.
+/// The cookie holding the bookmark of the D1 binding `binding`: `_d1_db` for `DB`.
 pub(crate) fn cookie_name(binding: &str) -> String {
-    format!("ocre_d1_{}", binding.to_ascii_lowercase())
+    format!("_d1_{}", binding.to_ascii_lowercase())
 }
 
 /// Where a request's session starts: the visitor's bookmark, else any

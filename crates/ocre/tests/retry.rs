@@ -87,13 +87,13 @@ fn s3_calls_are_retried_on_server_errors_and_lost_connections() {
 }
 
 #[test]
-fn backoff_is_about_100_then_400_ms() {
-    assert_eq!(backoff(1, 0), Duration::from_millis(50));
-    assert_eq!(backoff(1, 128), Duration::from_millis(100));
-    assert_eq!(backoff(1, 255), Duration::from_millis(149));
-    assert_eq!(backoff(2, 0), Duration::from_millis(200));
-    assert_eq!(backoff(2, 128), Duration::from_millis(400));
-    assert_eq!(backoff(2, 255), Duration::from_millis(598));
+fn backoff_is_about_200_then_800_ms() {
+    assert_eq!(backoff(1, 0), Duration::from_millis(100));
+    assert_eq!(backoff(1, 128), Duration::from_millis(200));
+    assert_eq!(backoff(1, 255), Duration::from_millis(299));
+    assert_eq!(backoff(2, 0), Duration::from_millis(400));
+    assert_eq!(backoff(2, 128), Duration::from_millis(800));
+    assert_eq!(backoff(2, 255), Duration::from_millis(1196));
 }
 
 /// Runs `with_retries` over `outcomes` (one per attempt), and returns the result, the calls made and the waits.
@@ -121,11 +121,11 @@ fn run(outcomes: &[Result<u8, &'static str>]) -> (Result<u8, &'static str>, usiz
 fn transient_failures_are_retried_twice_at_most() {
     let (result, calls, waits, retries) = run(&[Err("transient"), Ok(7)]);
     assert_eq!((result, calls, retries), (Ok(7), 2, vec![1]));
-    assert!(waits[0] >= Duration::from_millis(50) && waits[0] < Duration::from_millis(150), "{waits:?}");
+    assert!(waits[0] >= Duration::from_millis(100) && waits[0] < Duration::from_millis(300), "{waits:?}");
 
     let (result, calls, waits, retries) = run(&[Err("transient 1"), Err("transient 2"), Err("transient 3"), Ok(7)]);
     assert_eq!((result, calls, retries), (Err("transient 3"), 3, vec![1, 2]));
-    assert!(waits[1] >= Duration::from_millis(200) && waits[1] < Duration::from_millis(600), "{waits:?}");
+    assert!(waits[1] >= Duration::from_millis(400) && waits[1] < Duration::from_millis(1200), "{waits:?}");
 }
 
 #[test]

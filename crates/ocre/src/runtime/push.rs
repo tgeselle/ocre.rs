@@ -10,6 +10,7 @@ use crate::{
 
 /// What the push service did with a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Sent {
     /// Accepted (201): the browser gets it when it is online, within the TTL.
     Delivered,

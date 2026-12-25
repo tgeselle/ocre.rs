@@ -32,10 +32,13 @@ mod browser;
 mod html;
 mod policy;
 
+use std::net::IpAddr;
+
 use axum::{
-    extract::FromRequestParts,
+    extract::{FromRequestParts, Request},
     http::{HeaderValue, StatusCode, Uri, header, request::Parts},
-    response::{IntoResponse, Response},
+    middleware::Next,
+    response::{IntoResponse, Redirect, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
@@ -93,6 +96,76 @@ pub fn url_from(uri: &Uri, candidate: &str) -> Option<String> {
     let (Some(target_host), Some(own)) = (target.authority(), uri.authority()) else { return None };
     let same_host = target_host.as_str().eq_ignore_ascii_case(own.as_str());
     (same_scheme && same_host).then(|| target.path_and_query().map_or("/", |path| path.as_str()).to_owned())
+}
+
+/// Middleware redirecting plain `http://` requests to `https://` (`308 Permanent Redirect`) in release builds (Rails' `force_ssl`).
+///
+/// Skips `/up` (health checks) and local addresses (`localhost`, `127.0.0.1`,
+/// `[::1]`), and is a no-op in debug builds (`ocre dev`) so local development
+/// stays on HTTP. Add it with `axum::middleware::from_fn(ocre::security::redirect_https)`.
+///
+/// # Examples
+///
+/// ```
+/// use axum::{Router, middleware::from_fn, routing::get};
+///
+/// let app: Router = Router::new().route("/", get(|| async { "ok" })).layer(from_fn(ocre::security::redirect_https));
+/// # let _ = app;
+/// ```
+pub async fn redirect_https(request: Request, next: Next) -> Response {
+    redirect_https_in(request, next, !cfg!(debug_assertions)).await
+}
+
+async fn redirect_https_in(request: Request, next: Next, enforce: bool) -> Response {
+    if enforce && let Some(target) = https_redirect_target(request.uri()) {
+        return Redirect::permanent(&target).into_response();
+    }
+    next.run(request).await
+}
+
+fn https_redirect_target(uri: &Uri) -> Option<String> {
+    if uri.scheme_str() != Some("http") || uri.path() == "/up" {
+        return None;
+    }
+    let host = uri.authority()?.as_str();
+    let bare = host.rsplit_once(':').map_or(host, |(name, port)| {
+        if !name.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) { name } else { host }
+    });
+    if matches!(bare.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "[::1]") {
+        return None;
+    }
+    let path = uri.path_and_query().map_or("/", |pq| pq.as_str());
+    Some(format!("https://{host}{path}"))
+}
+
+/// Normalizes a client IP address into a rate-limit key: IPv4 as-is, IPv4-mapped IPv6 as IPv4, IPv6 as its `/64` prefix.
+///
+/// Residential IPv6 connections receive a `/64` (or wider) subnet and can rotate
+/// the lower 64 interface bits on every request; keying by the `/64` network
+/// keeps per-IP [`rate_limit`] buckets effective without affecting IPv4 users.
+///
+/// # Examples
+///
+/// ```
+/// use std::net::IpAddr;
+/// use ocre::security::ip_key;
+///
+/// assert_eq!(ip_key("203.0.113.7".parse::<IpAddr>().unwrap()), "203.0.113.7");
+/// assert_eq!(ip_key("::ffff:203.0.113.7".parse::<IpAddr>().unwrap()), "203.0.113.7");
+/// assert_eq!(ip_key("2001:db8:abcd:12::dead:beef".parse::<IpAddr>().unwrap()), "2001:db8:abcd:12::/64");
+/// ```
+pub fn ip_key(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                let prefix = std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
+                format!("{prefix}/64")
+            }
+        },
+    }
 }
 
 /// Parameter name fragments whose values [`filter_parameters`] and [`filter_json`] hide.

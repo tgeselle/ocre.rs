@@ -80,6 +80,8 @@ fn taken_values_are_recognized() {
     );
     assert!(Error::internal("UNIQUE constraint failed: users.email").is_taken());
     assert!(Error::Conflict("stale".into()).is_taken());
+    assert!(Error::conflict("stale").is_taken());
+    assert_eq!(Error::payload_too_large("too big").to_string(), "payload too large: too big");
     assert!(!Error::internal("no such table").is_taken());
     assert!(!Error::Invalid(vec![]).is_taken());
     assert!(!Error::Forbidden.is_taken());

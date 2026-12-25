@@ -72,6 +72,7 @@ use crate::Error;
 /// assert_eq!(Environment::Production.as_str(), "production");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Environment {
     /// Debug build: `ocre dev`, `cargo test`, `ocre test`.
     Development,
@@ -114,6 +115,18 @@ impl Environment {
     /// ```
     pub fn is_development(self) -> bool {
         self == Self::Development
+    }
+
+    /// Whether this is [`Production`](Self::Production).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert!(ocre::config::Environment::Production.is_production());
+    /// assert!(!ocre::config::Environment::Development.is_production());
+    /// ```
+    pub fn is_production(self) -> bool {
+        self == Self::Production
     }
 }
 

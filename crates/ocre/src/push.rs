@@ -42,6 +42,52 @@ pub const VAPID_SUBJECT: &str = "VAPID_SUBJECT";
 /// Largest message, in bytes: one 4,096-byte record less the encryption's overhead.
 pub const MAX_PAYLOAD: usize = 4096 - 16 - 1;
 
+/// Known browser Web Push service hosts (`is_valid_endpoint`).
+const PUSH_EXACT_HOSTS: &[&str] = &[
+    "fcm.googleapis.com",
+    "android.googleapis.com",
+    "updates.push.services.mozilla.com",
+    "web.push.apple.com",
+    "jmt17.google.com",
+];
+
+const PUSH_HOST_SUFFIXES: &[&str] = &[".push.apple.com", ".notify.windows.com"];
+
+/// Checks whether `endpoint` is a safe browser push service URL (SSRF guard).
+///
+/// Requires `https://`, at most 1,024 bytes, no userinfo or custom port, and
+/// a known browser push service host (Google FCM, Apple Web Push, Mozilla
+/// Autopush, Microsoft WNS). Validate client-supplied [`Subscription::endpoint`]
+/// values with this before storing or passing them to [`send`].
+///
+/// # Examples
+///
+/// ```
+/// use ocre::push::is_valid_endpoint;
+///
+/// assert!(is_valid_endpoint("https://fcm.googleapis.com/fcm/send/abc"));
+/// assert!(is_valid_endpoint("https://wns2-par02p.notify.windows.com/w/?token=abc"));
+/// assert!(is_valid_endpoint("https://web.push.apple.com/QAbc"));
+/// assert!(!is_valid_endpoint("http://fcm.googleapis.com/fcm/send/abc"));
+/// assert!(!is_valid_endpoint("https://fcm.googleapis.com:8443/fcm/send/abc"));
+/// assert!(!is_valid_endpoint("https://169.254.169.254/latest/meta-data"));
+/// ```
+pub fn is_valid_endpoint(endpoint: &str) -> bool {
+    if endpoint.len() > 1024 || endpoint.chars().any(char::is_control) {
+        return false;
+    }
+    let Some(rest) = endpoint.strip_prefix("https://") else {
+        return false;
+    };
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if authority.is_empty() || path.is_empty() || authority.contains(['@', ':', '?', '#']) {
+        return false;
+    }
+    let host = authority.to_ascii_lowercase();
+    PUSH_EXACT_HOSTS.contains(&host.as_str())
+        || PUSH_HOST_SUFFIXES.iter().any(|suffix| host.ends_with(suffix) && host.len() > suffix.len())
+}
+
 /// What a browser's `PushSubscription.toJSON()` gives: where and how to push to it.
 ///
 /// # Examples

@@ -118,6 +118,21 @@ fn json_from_sql_parses_the_stored_text() {
     // Values that are already JSON (e.g. a row cached as JSON) are kept.
     let row = json_row(r#"{"settings": {"a": 1}, "metadata": [2]}"#).unwrap();
     assert_eq!(row, JsonRow { settings: serde_json::json!({"a": 1}), metadata: Some(serde_json::json!([2])) });
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Typed {
+        n: i64,
+    }
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct TypedRow {
+        #[serde(deserialize_with = "json_from_sql_as")]
+        meta: Typed,
+    }
+    let typed: TypedRow = serde_json::from_str(r#"{"meta": "{\"n\": 9}"}"#).unwrap();
+    assert_eq!(typed.meta, Typed { n: 9 });
+    let typed: TypedRow = serde_json::from_str(r#"{"meta": {"n": 10}}"#).unwrap();
+    assert_eq!(typed.meta, Typed { n: 10 });
+    assert!(serde_json::from_str::<TypedRow>(r#"{"meta": "{\"n\": \"bad\"}"}"#).is_err());
 }
 
 #[test]

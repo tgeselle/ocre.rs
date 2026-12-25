@@ -38,10 +38,10 @@
 //!
 //! | Module | Contents |
 //! |---|---|
-//! | crate root | [`serve`], [`Ctx`], [`Db`], [`params!`] and [`Query`] / [`Paginated`] (D1), [`Error`] / [`Result`], [`Json`] / [`ApiError`] / [`Page`] (JSON APIs), [`Session`] / [`Flash`] / [`Cookies`], [`Validator`], [`NestedForm`] (bracketed form names), request helpers ([`Format`], [`RemoteIp`], [`RequestId`], [`redirect_back`], [`percent_encode`]), `render` / `error_page` / `Htmx` / `HxRedirect` (feature `html`), serde helpers ([`optional`], [`patch`], [`bool_from_sql`], ...) |
+//! | crate root | [`serve`], [`serve_with`], [`ServeOptions`], [`Ctx`], [`Db`], [`params!`] and [`Query`] / [`Paginated`] (D1), [`Error`] / [`Result`], [`Json`] / [`ApiError`] / [`Page`] (JSON APIs), [`Session`] / [`Flash`] / [`Cookies`], [`Validator`], [`NestedForm`] (bracketed form names), [`app_url`] / [`url`], [`join`] / [`try_join`], request helpers ([`Format`], [`RemoteIp`], [`RequestId`], [`redirect_back`], [`percent_encode`]), `render` / `error_page` / `Htmx` / `HxRedirect` (feature `html`), serde helpers ([`optional`], [`patch`], [`bool_from_sql`], [`json_from_sql_as`], ...) |
 //! | [`alerts`] | Owner alerts by email (`ALERT_EMAIL`): deduplicated per reason and key, an hourly cap, a digest of what was held back |
 //! | [`bulk`] | Many rows in one D1 statement: `bulk::insert`, `upsert` and `update` (one JSON parameter, `json_each`) |
-//! | [`cache`] | Read-through values in Workers KV, `Cache-Control`, `ETag` and `304 Not Modified` |
+//! | [`cache`] | Read-through values in Workers KV, custom-domain edge caching (`edge_fetch`), `Cache-Control` / `CDN-Cache-Control`, `ETag` and `304 Not Modified` |
 //! | [`config`] | Typed app settings from Worker variables and secrets (`ctx.config::<Settings>()`), the environment (development or production) |
 //! | [`encryption`] | Encrypted model columns (AES-256-GCM keyed from `SECRET_KEY_BASE`), deterministic for lookups |
 //! | [`errors`] | Error reporting (Rails' `Rails.error`): `ctx.errors().report / handle / record`, subscribers such as Sentry |
@@ -71,6 +71,7 @@
 //! | [`mail`] | Sending email (log, Resend, Cloudflare adapters) and receiving it from Email Routing |
 //! | [`oauth`] | "Sign in with GitHub / Google": OAuth 2.0 code flow with PKCE |
 //! | [`password`] | PBKDF2-HMAC-SHA256 password digests |
+//! | [`prerender`] | Build-time static site generation into `public/` for Workers Static Assets (`Site`, clean URLs, stale-file pruning) |
 #![cfg_attr(
     feature = "push",
     doc = "| [`push`] | Web push notifications: VAPID keys, RFC 8291 encryption, sending (feature `push`) |"
@@ -89,6 +90,14 @@
 //! | [`seo`] | JSON-LD (`seo::json_ld`), `/sitemap.xml` (`Sitemap`, with `hreflang` alternates) and `/llms.txt` (`LlmsTxt`) |
 //! | [`sse`] | Server-Sent Events: stream events to the browser as they happen |
 //! | [`storage`] | Files in Cloudflare R2: multipart uploads, attachments, streamed downloads |
+#![cfg_attr(
+    all(feature = "testing", not(target_arch = "wasm32")),
+    doc = "| [`testing`] | Native request and database test helpers against the local Worker (feature `testing`, non-wasm32) |"
+)]
+#![cfg_attr(
+    not(all(feature = "testing", not(target_arch = "wasm32"))),
+    doc = "| `testing` | Native request and database test helpers (feature `testing`, non-wasm32) |"
+)]
 //! | [`token`] | Random tokens for emailed links and API keys, stored as SHA-256 digests |
 //! | [`webhooks`] | Signed webhooks: HMAC-SHA256 and Standard Webhooks verification, signing outgoing calls, each event processed once |
 //!
@@ -141,6 +150,8 @@
 //! | `html` | yes | askama templates (`render`), HTML error pages, the `Htmx` extractor. API-only apps (`ocre new --api`) turn it off |
 //! | `graphql` | no | The `graphql` module (async-graphql). About 1.1 MB more WebAssembly and 20-60 ms of CPU when a Worker instance starts |
 //! | `realtime` | no | The `realtime` module and the exported `OcreChannel` Durable Object class (WebSocket Hibernation) |
+//! | `push` | no | The `push` module: VAPID ES256 signing and RFC 8291 `aes128gcm` Web Push encryption |
+//! | `testing` | no | The `testing` module (native test builds only, never compiled into WebAssembly) |
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 #![warn(rustdoc::broken_intra_doc_links)]
@@ -177,6 +188,7 @@ pub mod mail;
 mod names;
 pub mod oauth;
 pub mod password;
+pub mod prerender;
 mod protect;
 #[cfg(feature = "push")]
 #[cfg_attr(docsrs, doc(cfg(feature = "push")))]
@@ -219,16 +231,55 @@ pub use htmx::{Htmx, HxRedirect};
 pub use protect::{ALLOWED_HOSTS, ALLOWED_ORIGINS};
 pub use query::{Batches, Direction, Paginated, Query, escape_like};
 pub use request::{Format, Markdown, RemoteIp, RequestId, encode_path, percent_encode, redirect_back, remote_ip};
-pub use runtime::{Ctx, Db, serve, sleep};
+pub use runtime::{Ctx, Db, ServeOptions, app_url, serve, serve_with, sleep, url};
 /// JSON values (`serde_json::Value`, the `json!` macro) for `json` fields,
 /// without adding `serde_json` to the app.
 pub use serde_json;
-pub use session::{Flash, SECRET_KEY_BASE, SECRET_KEY_BASE_PREVIOUS, SESSION_COOKIE, Session};
-pub use sql::{IntoParam, MAX_SAFE_INTEGER, Param, Statement, bool_from_sql, json_from_sql, optional_json_from_sql};
+pub use session::{Flash, SECRET_KEY_BASE, SECRET_KEY_BASE_PREVIOUS, SESSION_COOKIE, SESSION_COOKIE_VAR, Session};
+pub use sql::{
+    IntoParam, MAX_SAFE_INTEGER, Param, Statement, bool_from_sql, json_from_sql, json_from_sql_as,
+    optional_json_from_sql,
+};
 pub use validate::{FieldError, Validator};
 #[cfg(feature = "html")]
 #[cfg_attr(docsrs, doc(cfg(feature = "html")))]
 pub use view::{ErrorPage, error_page, render};
+
+/// Runs two futures concurrently and returns both outputs once both complete.
+///
+/// Handy for issuing two independent D1 queries or outgoing HTTP calls in one
+/// round trip without adding `futures` or `tokio` to the app.
+///
+/// # Examples
+///
+/// ```
+/// let (a, b) = pollster::block_on(ocre::join(async { 1 }, async { 2 }));
+/// assert_eq!((a, b), (1, 2));
+/// ```
+pub async fn join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
+    futures_util::future::join(a, b).await
+}
+
+/// Runs two fallible futures concurrently, returning both values or the first error.
+///
+/// # Errors
+///
+/// Returns the first error from either future.
+///
+/// # Examples
+///
+/// ```
+/// let pair: ocre::Result<(i32, i32)> =
+///     pollster::block_on(ocre::try_join(async { Ok::<_, ocre::Error>(1) }, async { Ok::<_, ocre::Error>(2) }));
+/// assert_eq!(pair.unwrap(), (1, 2));
+/// ```
+pub async fn try_join<A, B, T, U, E>(a: A, b: B) -> std::result::Result<(T, U), E>
+where
+    A: Future<Output = std::result::Result<T, E>>,
+    B: Future<Output = std::result::Result<U, E>>,
+{
+    futures_util::future::try_join(a, b).await
+}
 
 /// Builds the parameter list of a [`Db`] query: `params![title, id]`.
 ///

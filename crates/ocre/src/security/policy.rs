@@ -668,11 +668,14 @@ use sealed::Policy;
 
 impl Policy for ContentSecurityPolicy {
     fn prepare(&self, req: &mut Request) -> (HeaderName, HeaderValue) {
+        if !self.uses_nonce() {
+            return (self.header_name(), header_value(self.header_value(None)));
+        }
         let nonce = match req.extensions().get::<CspNonce>() {
             Some(nonce) => nonce.clone(),
             None => CspNonce::generate(),
         };
-        let value = self.header_value(self.uses_nonce().then_some(nonce.as_str()));
+        let value = self.header_value(Some(nonce.as_str()));
         req.extensions_mut().insert(nonce);
         (self.header_name(), header_value(value))
     }

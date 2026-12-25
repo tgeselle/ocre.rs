@@ -93,6 +93,7 @@ CREATE INDEX index_alerts_on_status_and_created_at ON alerts (status, created_at
 /// assert_eq!((alert.reason.as_str(), alert.key.as_deref()), ("upload.failed", Some("user:7")));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Alert {
     /// A dotted code naming what happened (`payment.failed`); alerts group by it.
     pub reason: String,

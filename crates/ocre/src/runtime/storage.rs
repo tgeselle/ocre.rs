@@ -252,9 +252,56 @@ pub fn read(ctx: &Ctx, key: &str) -> impl Future<Output = Result<Option<Vec<u8>>
     })
 }
 
+/// Writes `bytes` to the explicit object `key` in R2 with `content_type` (replacing any existing object).
+///
+/// The counterpart to [`read`](crate::storage::read) when the caller chooses
+/// the key (derived assets, thumbnails, cached objects). For user uploads with
+/// a random key and attachment metadata, use [`store`](crate::storage::store)
+/// or [`store_bytes`](crate::storage::store_bytes).
+///
+/// Free plan: one R2 class A operation (1M free per month).
+///
+/// # Errors
+///
+/// [`Error::Internal`](crate::Error::Internal) (500) when the `STORAGE`
+/// binding is missing or the R2 write fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// use ocre::{Ctx, Result, storage};
+///
+/// async fn save_thumbnail(ctx: &Ctx, id: i64, bytes: Vec<u8>) -> Result<()> {
+///     storage::write(ctx, &format!("thumbnails/{id}.webp"), "image/webp", bytes).await
+/// }
+/// # let _ = save_thumbnail;
+/// ```
+pub fn write<B: Into<Vec<u8>>>(
+    ctx: &Ctx,
+    key: &str,
+    content_type: &str,
+    bytes: B,
+) -> impl Future<Output = Result<()>> + Send + use<B> {
+    let env = ctx.env().clone();
+    let key = key.to_owned();
+    let content_type = essence(content_type);
+    let bytes = bytes.into();
+    SendFuture::new(async move {
+        let metadata = HttpMetadata { content_type: Some(content_type), ..Default::default() };
+        bucket(&env)?
+            .put(&key, bytes)
+            .http_metadata(metadata)
+            .execute()
+            .await
+            .map_err(|err| Error::internal(format!("R2 put of `{key}` failed: {err}")))?;
+        Ok(())
+    })
+}
+
 /// Deletes the object at `key`.
 ///
 /// Deleting a missing key is not an error, so a retried cleanup is safe.
+/// Retries transient R2 failures (`InternalError (10001)`, `ServiceUnavailable (10043)`).
 /// Delete the object only once no row points to it any more (after the
 /// database write succeeded). R2 deletes are free.
 ///
@@ -280,16 +327,20 @@ pub fn read(ctx: &Ctx, key: &str) -> impl Future<Output = Result<Option<Vec<u8>>
 pub fn delete(ctx: &Ctx, key: &str) -> impl Future<Output = Result<()>> + Send + use<> {
     let env = ctx.env().clone();
     let key = key.to_owned();
-    SendFuture::new(async move { Ok(bucket(&env)?.delete(key).await?) })
+    SendFuture::new(async move {
+        let (bucket, key) = (&bucket(&env)?, key.as_str());
+        Ok(r2_retried("delete", key, move || bucket.delete(key)).await?)
+    })
 }
 
 /// Deletes the objects of every `Some` attachment in one R2 call.
 ///
 /// `None` entries (optional attachments left empty) are skipped, and
-/// nothing is sent when all are `None`. Generated models call it after a
-/// record is deleted, or after an update replaced or removed its files, so
-/// a failed database write never loses a file that a row still points to.
-/// Missing keys are not an error. R2 deletes are free.
+/// nothing is sent when all are `None`. Retries transient R2 failures.
+/// Generated models call it after a record is deleted, or after an update
+/// replaced or removed its files, so a failed database write never loses a
+/// file that a row still points to. Missing keys are not an error. R2 deletes
+/// are free.
 ///
 /// # Errors
 ///
@@ -326,7 +377,10 @@ pub fn delete_attachments(
     let keys: Vec<String> = attachments.iter().flatten().map(|attachment| attachment.key.clone()).collect();
     SendFuture::new(async move {
         if !keys.is_empty() {
-            bucket(&env)?.delete_multiple(keys).await?;
+            let bucket = &bucket(&env)?;
+            let first = keys[0].as_str();
+            let keys_ref = &keys;
+            r2_retried("delete", first, move || bucket.delete_multiple(keys_ref.clone())).await?;
         }
         Ok(())
     })
@@ -520,6 +574,66 @@ pub fn read_first(ctx: &Ctx, key: &str, length: u64) -> impl Future<Output = Res
             Some(body) => Ok(Some(body.bytes().await?)),
             None => Ok(Some(Vec::new())),
         }
+    })
+}
+
+/// Presigns an arbitrary R2 S3 API request (`GET`, `PUT`, `HEAD`...) on `key` with custom signed `headers` and `query` parameters.
+///
+/// Unlike [`presign_put`] and [`presign_get`], this does not require a fixed
+/// `Content-Length` or an [`Attachment`]: useful for write-once `If-None-Match: *`
+/// uploads, external worker outputs, or custom response headers. Reads
+/// `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` via [`Ctx::secret`](crate::Ctx::secret)
+/// (so both Worker secrets and Secrets Store bindings work), and falls back to
+/// [`DEV_STORAGE_PATH`](crate::storage::DEV_STORAGE_PATH) in debug builds.
+///
+/// # Errors
+///
+/// [`Error::Internal`](crate::Error::Internal) (500) when an `R2_*` setting is
+/// missing in a release build or `expires_in` is 0 or over 7 days.
+///
+/// # Examples
+///
+/// ```no_run
+/// use ocre::{Ctx, Result, storage};
+///
+/// async fn upload_url(ctx: &Ctx, key: &str) -> Result<String> {
+///     storage::presign(ctx, "PUT", key, &[("if-none-match", "*")], &[], 600).await
+/// }
+/// # let _ = upload_url;
+/// ```
+pub fn presign(
+    ctx: &Ctx,
+    method: &str,
+    key: &str,
+    headers: &[(&str, &str)],
+    query: &[(&str, &str)],
+    expires_in: u64,
+) -> impl Future<Output = Result<String>> + Send + use<> {
+    let env = ctx.env().clone();
+    let method = method.to_owned();
+    let key = key.to_owned();
+    let headers: Vec<(String, String)> = headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    let query: Vec<(String, String)> = query.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    SendFuture::new(async move {
+        let query_refs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        if let Some(base) = dev_base(&env) {
+            check_expires_in(expires_in)?;
+            return Ok(dev_url(&base, &key, &query_refs, expires_in));
+        }
+        let account = env.var(crate::storage::R2_ACCOUNT_ID).ok().map(|v| v.to_string());
+        let bucket = env.var(crate::storage::R2_BUCKET).ok().map(|v| v.to_string());
+        let access_key = super::secrets::lookup(&env, crate::storage::R2_ACCESS_KEY_ID).await?;
+        let secret_key = super::secrets::lookup(&env, crate::storage::R2_SECRET_ACCESS_KEY).await?;
+        let lookup = |name: &str| match name {
+            crate::storage::R2_ACCOUNT_ID => account.clone(),
+            crate::storage::R2_BUCKET => bucket.clone(),
+            crate::storage::R2_ACCESS_KEY_ID => access_key.clone(),
+            crate::storage::R2_SECRET_ACCESS_KEY => secret_key.clone(),
+            _ => None,
+        };
+        let ep = r2_endpoint(&lookup)?;
+        let header_refs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        ep.presign(&method, &key, &header_refs, &query_refs, crate::now(), expires_in)
     })
 }
 

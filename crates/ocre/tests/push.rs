@@ -67,3 +67,30 @@ fn debug_output_hides_the_private_key() {
     let debug = format!("{keys:?}");
     assert!(debug.contains(&keys.public_key) && !debug.contains(&keys.private_key) && debug.contains("[redacted]"));
 }
+
+#[test]
+fn valid_endpoints_allow_only_browser_push_services() {
+    for good in [
+        "https://fcm.googleapis.com/fcm/send/abc",
+        "https://android.googleapis.com/gcm/send/abc",
+        "https://updates.push.services.mozilla.com/wpush/v2/abc",
+        "https://web.push.apple.com/QAbc",
+        "https://sg2p.notify.windows.com/w/?token=123",
+        "https://east.push.apple.com/QAbc",
+    ] {
+        assert!(is_valid_endpoint(good), "{good}");
+    }
+    for bad in [
+        "http://fcm.googleapis.com/fcm/send/abc",
+        "https://fcm.googleapis.com",
+        "https://fcm.googleapis.com/",
+        "https://fcm.googleapis.com:8443/fcm/send/abc",
+        "https://user@fcm.googleapis.com/fcm/send/abc",
+        "https://.push.apple.com/QAbc",
+        "https://evil.example/push",
+        "https://fcm.googleapis.com/a\nb",
+        &format!("https://fcm.googleapis.com/{}", "a".repeat(1025)),
+    ] {
+        assert!(!is_valid_endpoint(bad), "{bad}");
+    }
+}

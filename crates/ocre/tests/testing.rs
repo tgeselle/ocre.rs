@@ -204,8 +204,12 @@ fn jobs_read_the_capture_and_emails_reach_the_mailbox() {
     let jobs = json!({"enqueued": [{"id": 1, "queue": "default", "job": {"send_welcome": {"user_id": 7}}},
                                    {"id": 2, "queue": "default", "job": 3}, {"id": 4, "queue": "urgent", "job": "cleanup"}],
                       "performed": [{"id": 3, "job": "send_welcome", "outcome": "done"}]});
-    let (base, requests) = serve(vec![response("200 OK", &[], &jobs.to_string()), response("200 OK", &[], "accepted")]);
-    let mut client = Client::with_base_url(&base);
+    let (base, requests) = serve(vec![
+        response("200 OK", &[], &jobs.to_string()),
+        response("200 OK", &[], "accepted"),
+        response("200 OK", &[], "ok"),
+    ]);
+    let mut client = Client::with_base_url(&base).with_session_cookie("sid");
     let jobs = client.jobs();
     assert!(requests.recv().unwrap().starts_with("GET /ocre/dev/jobs.json "));
     assert_eq!(
@@ -226,6 +230,10 @@ fn jobs_read_the_capture_and_emails_reach_the_mailbox() {
         "{request}"
     );
     assert!(request.ends_with("Content-Transfer-Encoding: 8bit\r\n\r\nLine 1\r\nLine 2"), "{request}");
+
+    client.run_schedule("0 3 * * *").assert_success();
+    let request = requests.recv().unwrap();
+    assert!(request.starts_with("GET /cdn-cgi/local/scheduled?cron=0+3+*+*+* "), "{request}");
 }
 
 #[test]
@@ -398,23 +406,29 @@ fn the_fake_server_answers_by_method_and_prefix_and_records_requests() {
 fn requests_parse_chunked_and_sized_bodies() {
     let chunked =
         "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;ext\r\nde\r\n0\r\n\r\n";
-    let request = fake::read_request(chunked.as_bytes()).unwrap();
+    let request = fake::read_request(&mut chunked.as_bytes()).unwrap();
     assert_eq!(request.body, b"abcde");
     assert_eq!(request.header("host"), Some("x"));
-    let sized =
-        fake::read_request("PUT /b HTTP/1.1\r\nContent-Length: 2\r\nBad header line\r\n\r\nhi".as_bytes()).unwrap();
+    let sized = fake::read_request(&mut "PUT /b HTTP/1.1\r\nContent-Length: 2\r\nBad header line\r\n\r\nhi".as_bytes())
+        .unwrap();
     assert_eq!((sized.method.as_str(), sized.body.as_slice()), ("PUT", b"hi".as_slice()));
-    assert!(fake::read_request("GET /c HTTP/1.1\r\n".as_bytes()).is_none(), "the connection closed in the headers");
-    assert!(fake::read_request("".as_bytes()).is_none());
-    assert!(fake::read_request("POST /d HTTP/1.1\r\nContent-Length: 5\r\n\r\nab".as_bytes()).is_none(), "short body");
+    assert!(
+        fake::read_request(&mut "GET /c HTTP/1.1\r\n".as_bytes()).is_none(),
+        "the connection closed in the headers"
+    );
+    assert!(fake::read_request(&mut "".as_bytes()).is_none());
+    assert!(
+        fake::read_request(&mut "POST /d HTTP/1.1\r\nContent-Length: 5\r\n\r\nab".as_bytes()).is_none(),
+        "short body"
+    );
     let bad_chunk = "POST /e HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
-    assert!(fake::read_request(bad_chunk.as_bytes()).is_none());
+    assert!(fake::read_request(&mut bad_chunk.as_bytes()).is_none());
 }
 
 #[test]
 #[should_panic(expected = "GET /x: the body is not the JSON expected")]
 fn received_bodies_that_are_not_json_panic_with_the_request() {
-    let request = fake::read_request("GET /x HTTP/1.1\r\nContent-Length: 1\r\n\r\n<".as_bytes()).unwrap();
+    let request = fake::read_request(&mut "GET /x HTTP/1.1\r\nContent-Length: 1\r\n\r\n<".as_bytes()).unwrap();
     let _: serde_json::Value = request.json();
 }
 
@@ -497,6 +511,15 @@ fn redact_hides_ids_dates_and_tokens() {
          token <TOKEN> and abcdefghijabcdefghijabcdefghijabcdefghij, é"
     );
     assert_eq!(redact("2026-09-29T10"), "<DATE>T10");
+    assert_eq!(redact("2026-09-29T10:00:00"), "<DATE>");
+    assert!(
+        panics(|| drop(sql_direct(Path::new("/nonexistent/ocre-test/db.sqlite"), "SELECT 1"))).contains("SQL failed")
+    );
+    let db_dir = temp_dir("sql-null");
+    let db_path = db_dir.join("null.sqlite");
+    rusqlite::Connection::open(&db_path).unwrap();
+    let rows = sql_direct(&db_path, "SELECT NULL AS empty");
+    assert_eq!(rows[0]["empty"], Value::Null);
 }
 
 #[test]

@@ -83,8 +83,10 @@ pub const ALLOWED_HOSTS: &str = "ALLOWED_HOSTS";
 /// Per-request settings read from the Worker environment.
 pub(crate) struct Config {
     pub keys: Result<Keys, String>,
+    pub session_cookie: Result<String, String>,
     pub allowed_origins: Vec<HeaderValue>,
     pub allowed_hosts: Vec<String>,
+    pub dev: bool,
 }
 
 /// `"https://a.example, https://b.example"` -> the two origins. Invalid
@@ -128,18 +130,19 @@ pub(crate) fn host_allowed(host: Option<&str>, allowed: &[String]) -> bool {
 
 /// Wraps the application router with Ocre's middleware.
 pub(crate) fn wrap(router: Router, config: Config) -> Router {
-    let Config { keys, allowed_origins, allowed_hosts } = config;
+    let Config { keys, session_cookie, allowed_origins, allowed_hosts, dev } = config;
     let trusted = allowed_origins.clone();
     let mut router = router
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let keys = keys.clone();
-            async move { session(keys, req, next).await }
+            let session_cookie = session_cookie.clone();
+            async move { session(keys, session_cookie, req, next).await }
         }))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let refused = cross_origin(req.method(), req.headers(), &trusted);
             async move {
                 match refused {
-                    Some(reason) => (StatusCode::FORBIDDEN, reason).into_response(),
+                    Some(reason) => forbidden(reason, dev),
                     None => next.run(req).await,
                 }
             }
@@ -161,8 +164,7 @@ pub(crate) fn wrap(router: Router, config: Config) -> Router {
                 if allowed {
                     next.run(req).await
                 } else {
-                    (StatusCode::FORBIDDEN, "Forbidden: blocked host. Add it to ALLOWED_HOSTS to allow it.")
-                        .into_response()
+                    forbidden("Forbidden: blocked host. Add it to ALLOWED_HOSTS to allow it.", dev)
                 }
             }
         }));
@@ -170,10 +172,27 @@ pub(crate) fn wrap(router: Router, config: Config) -> Router {
     router.layer(middleware::from_fn(security_headers))
 }
 
-async fn session(keys: Result<Keys, String>, mut req: Request, next: Next) -> Response {
+/// Development answers carry the fix; production logs it and answers plain `Forbidden`
+/// so no internal variable name or framework wording leaks over HTTP.
+fn forbidden(reason: &'static str, dev: bool) -> Response {
+    if dev {
+        (StatusCode::FORBIDDEN, reason).into_response()
+    } else {
+        crate::log::Logger::new().warn(reason);
+        (StatusCode::FORBIDDEN, "Forbidden").into_response()
+    }
+}
+
+async fn session(
+    keys: Result<Keys, String>,
+    session_cookie: Result<String, String>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let secure = req.uri().scheme_str() == Some("https");
-    let cookies = crate::cookies::Cookies::from_headers(req.headers(), keys.clone(), secure);
-    let session = Session::from_headers(req.headers(), keys, secure);
+    let cookie_guard = session_cookie.as_deref().unwrap_or(crate::SESSION_COOKIE).to_owned();
+    let cookies = crate::cookies::Cookies::from_headers_named(req.headers(), keys.clone(), cookie_guard, secure);
+    let session = Session::from_headers_named(req.headers(), keys, session_cookie, secure);
     req.extensions_mut().insert(session.clone());
     req.extensions_mut().insert(cookies.clone());
     let mut response = next.run(req).await;
@@ -186,10 +205,7 @@ async fn session(keys: Result<Keys, String>, mut req: Request, next: Next) -> Re
             response
         }
         Ok(None) => response,
-        #[cfg(feature = "html")]
-        Err(err) => err.into_response(),
-        #[cfg(not(feature = "html"))]
-        Err(err) => crate::ApiError::from(err).into_response(),
+        Err(err) => crate::session::reject(err).into_response(),
     }
 }
 

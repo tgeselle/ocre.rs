@@ -148,6 +148,7 @@ impl<T: Serialize> IntoResponse for Json<T> {
 /// assert_eq!(response.status(), StatusCode::CREATED);
 /// assert_eq!(response.headers()["content-type"], "application/json");
 /// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Created<T>(pub T);
 
 impl<T: Serialize> IntoResponse for Created<T> {
@@ -176,12 +177,18 @@ impl<T: Serialize> IntoResponse for Created<T> {
 /// }
 /// # let _ = index;
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Page {
     /// Rows to return, `1..=100`.
     pub limit: i64,
     /// Rows to skip, `0` or more.
     pub offset: i64,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self { limit: Self::DEFAULT_LIMIT, offset: 0 }
+    }
 }
 
 impl Page {

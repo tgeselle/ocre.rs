@@ -36,11 +36,129 @@ pub use d1::Db;
 #[cfg(feature = "graphql")]
 pub use graphql::routes as graphql_routes;
 
-use axum::Router;
+use axum::{Router, body::Body, extract::MatchedPath, http::Method, middleware};
 use tower_service::Service;
 use worker::{Env, HttpRequest, web_sys};
 
-use crate::{protect, session};
+use crate::{Result, protect, session};
+
+/// Options for [`serve_with`]: customize session cookie naming and pass the Worker execution context.
+///
+/// Build with [`ServeOptions::new`] and chain setters; adding new options in
+/// `1.x` is backwards-compatible.
+///
+/// # Examples
+///
+/// ```no_run
+/// use axum::{Router, routing::get};
+/// use ocre::{Ctx, ServeOptions};
+///
+/// #[worker::event(fetch)]
+/// async fn fetch(
+///     req: worker::HttpRequest,
+///     env: worker::Env,
+///     ctx: worker::Context,
+/// ) -> worker::Result<worker::web_sys::Response> {
+///     let options = ServeOptions::new().session_cookie("sid").execution_context(ctx);
+///     ocre::serve_with(Router::<Ctx>::new().route("/up", get(|| async { "OK" })), req, env, options).await
+/// }
+/// # fn main() {}
+/// ```
+#[derive(Default)]
+#[non_exhaustive]
+pub struct ServeOptions {
+    session_cookie: Option<String>,
+    execution_context: Option<worker::Context>,
+}
+
+impl ServeOptions {
+    /// Default options: session cookie from the [`SESSION_COOKIE_VAR`](crate::SESSION_COOKIE_VAR)
+    /// Worker variable (defaulting to [`SESSION_COOKIE`](crate::SESSION_COOKIE)) and synchronous
+    /// flushing of error reports and events.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let _options = ocre::ServeOptions::new();
+    /// ```
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Overrides the session cookie name (taking precedence over the `SESSION_COOKIE` Worker variable).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let _options = ocre::ServeOptions::new().session_cookie("sid");
+    /// ```
+    #[must_use]
+    pub fn session_cookie(mut self, name: impl Into<String>) -> Self {
+        self.session_cookie = Some(name.into());
+        self
+    }
+
+    /// Hands the Worker's [`worker::Context`] to [`serve_with`] so error reports
+    /// and structured events flush in `ctx.wait_until(...)` after the response
+    /// goes out instead of delaying the client.
+    #[must_use]
+    pub fn execution_context(mut self, ctx: worker::Context) -> Self {
+        self.execution_context = Some(ctx);
+        self
+    }
+}
+
+/// The app's public origin (`APP_URL`), without a trailing `/`, e.g. `https://example.com`.
+///
+/// Reads the [`APP_URL`](crate::mail::APP_URL) Worker variable (no binding call).
+/// Use it for sitemaps, `robots.txt`, `llms.txt`, OAuth callbacks and edge cache keys.
+///
+/// # Errors
+///
+/// [`Error::Internal`](crate::Error::Internal) (500) when `APP_URL` is unset or
+/// not an `http(s)` URL, naming the fix.
+///
+/// # Examples
+///
+/// ```no_run
+/// use axum::extract::State;
+/// use ocre::{Ctx, Result};
+///
+/// async fn canonical(State(ctx): State<Ctx>) -> Result<String> {
+///     Ok(format!("{}/about", ocre::app_url(&ctx)?))
+/// }
+/// # let _ = canonical;
+/// ```
+pub fn app_url(ctx: &Ctx) -> Result<String> {
+    Ok(url(ctx, "/")?.trim_end_matches('/').to_owned())
+}
+
+/// An absolute URL for `path` on the app's public address (`APP_URL`), e.g. `https://example.com/posts/1`.
+///
+/// A `path` that is already absolute is returned as is. Reads the
+/// [`APP_URL`](crate::mail::APP_URL) Worker variable (no binding call).
+/// [`mail::url`](crate::mail::url) calls this.
+///
+/// # Errors
+///
+/// [`Error::Internal`](crate::Error::Internal) (500) when `APP_URL` is unset or
+/// not an `http(s)` URL, naming the fix.
+///
+/// # Examples
+///
+/// ```no_run
+/// use axum::extract::State;
+/// use ocre::{Ctx, Result};
+///
+/// async fn link(State(ctx): State<Ctx>) -> Result<String> {
+///     ocre::url(&ctx, "/posts/1")
+/// }
+/// # let _ = link;
+/// ```
+pub fn url(ctx: &Ctx, path: &str) -> Result<String> {
+    let base = ctx.env().var(crate::mail::APP_URL).ok().map(|value| value.to_string());
+    crate::mail::absolute_url(base, path)
+}
 
 /// Runs one request through the application router: the Worker `fetch` entry point.
 ///
@@ -121,16 +239,34 @@ use crate::{protect, session};
 /// # fn main() {}
 /// ```
 pub async fn serve(routes: Router<Ctx>, req: HttpRequest, env: Env) -> worker::Result<web_sys::Response> {
+    serve_with(routes, req, env, ServeOptions::new()).await
+}
+
+/// Like [`serve`], with [`ServeOptions`] for custom session cookie names, `wait_until` flushing and future `1.x` options.
+///
+/// When [`ServeOptions::execution_context`] is set, pending error reports and
+/// structured events are delivered via `ctx.wait_until(...)` so outbound
+/// reporting calls do not add latency to the HTTP response.
+pub async fn serve_with(
+    routes: Router<Ctx>,
+    req: HttpRequest,
+    env: Env,
+    options: ServeOptions,
+) -> worker::Result<web_sys::Response> {
     let var = |name: &str| env.var(name).ok().map(|var| var.to_string());
     let secret = |name: &str| env.secret(name).ok().map(|secret| secret.to_string());
+    let dev = cfg!(debug_assertions);
+    let cookie_override = options.session_cookie.or_else(|| var(session::SESSION_COOKIE_VAR));
     let config = protect::Config {
-        keys: session::keys_from_secrets(secret(session::SECRET_KEY_BASE), secret(session::SECRET_KEY_BASE_PREVIOUS)),
+        keys: session::cached_keys(secret(session::SECRET_KEY_BASE), secret(session::SECRET_KEY_BASE_PREVIOUS)),
+        session_cookie: session::cookie_name(cookie_override.as_deref()),
         allowed_origins: protect::parse_origins(var(protect::ALLOWED_ORIGINS)),
         allowed_hosts: protect::parse_hosts(var(protect::ALLOWED_HOSTS)),
+        dev,
     };
     let replicas = crate::replicas::enabled(var(crate::replicas::REPLICAS_VAR).as_deref());
     let started = crate::clock::now_millis();
-    let dev = cfg!(debug_assertions);
+    let is_head = *req.method() == Method::HEAD;
     let request_id = crate::request::request_id(req.headers());
     let details = crate::errors::RequestDetails::new(&request_id, req.method().as_str(), req.uri(), req.headers(), dev);
     let ctx = Ctx::new(env).with_log(details.logger());
@@ -142,21 +278,43 @@ pub async fn serve(routes: Router<Ctx>, req: HttpRequest, env: Env) -> worker::R
     req.extensions_mut().insert(crate::RequestId(request_id));
     // Debug builds: presigned storage URLs point to this route on the local bucket.
     let routes = if dev { routes.merge(s3::dev_routes()) } else { routes };
+    let routes = routes.route_layer(middleware::from_fn(capture_route));
     let mut app = protect::wrap(routes.with_state(ctx.clone()), config);
     let response = app.call(req).await?;
     let total_ms = crate::clock::now_millis() - started;
     let mut response = crate::errors::finish(response, &details, ctx.errors(), ctx.timings(), total_ms, dev).await;
-    errors::flush(&ctx).await;
+    if let Some(execution) = options.execution_context {
+        let flush_ctx = ctx.clone();
+        execution.wait_until(async move {
+            errors::flush(&flush_ctx).await;
+        });
+    } else {
+        errors::flush(&ctx).await;
+    }
     // After a write, the visitor's next requests resume from its bookmark.
     for (binding, bookmark) in ctx.memo().bookmarks() {
         if let Some(cookie) = crate::replicas::bookmark_cookie(&binding, &bookmark) {
             response.headers_mut().append(axum::http::header::SET_COOKIE, cookie);
         }
     }
+    if is_head {
+        let _ = response.extensions_mut().remove::<storage::R2Stream>();
+        *response.body_mut() = Body::empty();
+        return worker::response_to_wasm(response);
+    }
     match response.extensions_mut().remove::<storage::R2Stream>() {
         Some(stream) => storage::into_js_response(response, stream),
         None => worker::response_to_wasm(response),
     }
+}
+
+async fn capture_route(req: axum::extract::Request, next: middleware::Next) -> axum::response::Response {
+    let route = req.extensions().get::<MatchedPath>().map(|matched| format!("{} {}", req.method(), matched.as_str()));
+    let mut response = next.run(req).await;
+    if let Some(route) = route {
+        response.extensions_mut().insert(crate::errors::MatchedRoute(route));
+    }
+    response
 }
 
 /// Waits `duration` without using CPU (JavaScript's `setTimeout`): pacing for [`sse`](crate::sse) streams and polling.

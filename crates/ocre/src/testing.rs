@@ -116,6 +116,7 @@ pub struct Client {
     headers: Vec<(String, String)>,
     /// `name` -> value as the server sent it (percent-encoded).
     cookies: BTreeMap<String, String>,
+    session_cookie: String,
 }
 
 impl Client {
@@ -160,7 +161,21 @@ impl Client {
             base: base.trim_end_matches('/').to_owned(),
             headers: vec![("sec-fetch-site".to_owned(), "same-origin".to_owned())],
             cookies: BTreeMap::new(),
+            session_cookie: SESSION_COOKIE.to_owned(),
         }
+    }
+
+    /// Reads the session from a custom cookie name (when the app sets `SESSION_COOKIE` or `ServeOptions::session_cookie`).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// let client = ocre::testing::Client::new().with_session_cookie("sid");
+    /// # let _ = client;
+    /// ```
+    pub fn with_session_cookie(mut self, name: impl Into<String>) -> Self {
+        self.session_cookie = name.into();
+        self
     }
 
     /// Sends `name: value` with every request (Rails' `headers:`); replaces
@@ -414,10 +429,11 @@ impl Client {
     /// assert!(client.session().contains_key("user_id"));
     /// ```
     pub fn session(&self) -> Map<String, Value> {
-        let Some(value) = self.cookies.get(SESSION_COOKIE) else { return Map::new() };
+        let Some(value) = self.cookies.get(&self.session_cookie) else { return Map::new() };
         let secret = var("SECRET_KEY_BASE")
             .expect("SECRET_KEY_BASE is not set (environment or .dev.vars): cannot read the session");
-        decrypt_session(value, &secret).expect("the session cookie does not decrypt with SECRET_KEY_BASE")
+        decrypt_session_named(&self.session_cookie, value, &secret)
+            .expect("the session cookie does not decrypt with SECRET_KEY_BASE")
     }
 
     /// The flash message of `kind` (`notice`, `alert`...) set by the last
@@ -527,9 +543,38 @@ impl Client {
     /// client.receive_email("ada@example.com", "support@example.com", "Help", "My order is late.").assert_success();
     /// ```
     pub fn receive_email(&mut self, from: &str, to: &str, subject: &str, body: &str) -> Response {
-        let query = serde_urlencoded::to_string([("from", from), ("to", to)]).expect("encoding two strings");
         let raw = raw_email(from, to, subject, body, sequence());
-        self.request("POST", &format!("/cdn-cgi/local/email?{query}"), Some(("message/rfc822", raw.into_bytes())))
+        self.receive_raw_email(from, to, raw.as_bytes())
+    }
+
+    /// Delivers a raw RFC 5322 (`message/rfc822`) message to the app's mailbox (`POST /cdn-cgi/local/email`).
+    ///
+    /// Use this when a test needs custom headers (such as `In-Reply-To`), MIME
+    /// multipart parts, or attachments.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// let mut client = ocre::testing::Client::new();
+    /// let raw = b"From: a@example.com\r\nTo: b@example.com\r\nSubject: Hi\r\n\r\nHello";
+    /// client.receive_raw_email("a@example.com", "b@example.com", raw).assert_success();
+    /// ```
+    pub fn receive_raw_email(&mut self, from: &str, to: &str, raw: &[u8]) -> Response {
+        let query = serde_urlencoded::to_string([("from", from), ("to", to)]).expect("encoding two strings");
+        self.request("POST", &format!("/cdn-cgi/local/email?{query}"), Some(("message/rfc822", raw.to_vec())))
+    }
+
+    /// Fires a Cron Trigger on the local test server (`GET /cdn-cgi/local/scheduled?cron=...`).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// let mut client = ocre::testing::Client::new();
+    /// client.run_schedule("0 3 * * *").assert_success();
+    /// ```
+    pub fn run_schedule(&mut self, cron: &str) -> Response {
+        let query = serde_urlencoded::to_string([("cron", cron)]).expect("encoding cron");
+        self.get(&format!("/cdn-cgi/local/scheduled?{query}"))
     }
 }
 
@@ -560,6 +605,7 @@ fn raw_email(from: &str, to: &str, subject: &str, body: &str, n: u64) -> String 
 /// assert_eq!(broadcast.channel, "posts");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[non_exhaustive]
 pub struct Broadcast {
     /// Position in the capture, from 1.
     pub id: u64,
@@ -583,6 +629,7 @@ pub struct Broadcast {
 /// assert_eq!(jobs.performed[0].outcome, "done");
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[non_exhaustive]
 pub struct Jobs {
     /// Jobs sent to a queue, oldest first.
     pub enqueued: Vec<EnqueuedJob>,
@@ -592,6 +639,7 @@ pub struct Jobs {
 
 /// A job sent to a queue, from [`Client::jobs`].
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[non_exhaustive]
 pub struct EnqueuedJob {
     /// Position in the capture, from 1 (shared with runs).
     pub id: u64,
@@ -622,6 +670,7 @@ impl EnqueuedJob {
 
 /// A job run by the queue consumer, from [`Client::jobs`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[non_exhaustive]
 pub struct PerformedJob {
     /// Position in the capture, from 1 (shared with enqueued jobs).
     pub id: u64,
@@ -673,11 +722,16 @@ fn dev_var(name: &str, env: Option<String>, dotenv: &Path) -> Option<String> {
 }
 
 /// The session data in the cookie `value` (percent-encoded), `None` when it does not decrypt.
+#[cfg(test)]
 fn decrypt_session(value: &str, secret: &str) -> Option<Map<String, Value>> {
-    let cookie = Cookie::parse_encoded(format!("{SESSION_COOKIE}={value}")).ok()?;
+    decrypt_session_named(SESSION_COOKIE, value, secret)
+}
+
+fn decrypt_session_named(name: &str, value: &str, secret: &str) -> Option<Map<String, Value>> {
+    let cookie = Cookie::parse_encoded(format!("{name}={value}")).ok()?;
     let mut jar = CookieJar::new();
     jar.add_original(cookie.into_owned());
-    let decrypted = jar.private(&Key::derive_from(secret.as_bytes())).get(SESSION_COOKIE)?;
+    let decrypted = jar.private(&Key::derive_from(secret.as_bytes())).get(name)?;
     serde_json::from_str(decrypted.value()).ok()
 }
 
@@ -693,7 +747,7 @@ fn decrypt_session(value: &str, secret: &str) -> Option<Map<String, Value>> {
 /// let mut client = ocre::testing::Client::new();
 /// client.get("/posts").assert_status(200).assert_contains("<h1>Posts</h1>");
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
     /// HTTP status code.
     pub status: u16,
@@ -908,23 +962,25 @@ fn d1_file(state: &Path) -> Option<PathBuf> {
 }
 
 fn sql_direct(file: &Path, query: &str) -> Vec<Map<String, Value>> {
+    run_sql_direct(file, query).unwrap_or_else(|err| panic!("SQL failed: {query}\n{err}"))
+}
+
+fn run_sql_direct(file: &Path, query: &str) -> rusqlite::Result<Vec<Map<String, Value>>> {
     use rusqlite::{Batch, Connection, OpenFlags, types::ValueRef};
 
-    let fail = |err: rusqlite::Error| -> ! { panic!("SQL failed: {query}\n{err}") };
-    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .unwrap_or_else(|err| fail(err));
+    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     // The server writes too: wait for its transaction rather than fail.
-    conn.busy_timeout(Duration::from_secs(10)).unwrap_or_else(|err| fail(err));
+    conn.busy_timeout(Duration::from_secs(10))?;
     let mut rows = Vec::new();
     let mut batch = Batch::new(&conn, query);
-    while let Some(mut statement) = batch.next().unwrap_or_else(|err| fail(err)) {
+    while let Some(mut statement) = batch.next()? {
         let columns: Vec<String> = statement.column_names().into_iter().map(str::to_owned).collect();
         let mut result = statement.raw_query();
         rows.clear();
-        while let Some(row) = result.next().unwrap_or_else(|err| fail(err)) {
+        while let Some(row) = result.next()? {
             let mut map = Map::new();
             for (index, column) in columns.iter().enumerate() {
-                let value = match row.get_ref(index).unwrap_or_else(|err| fail(err)) {
+                let value = match row.get_ref(index)? {
                     ValueRef::Null => Value::Null,
                     ValueRef::Integer(n) => Value::from(n),
                     ValueRef::Real(x) => Value::from(x),
@@ -936,7 +992,7 @@ fn sql_direct(file: &Path, query: &str) -> Vec<Map<String, Value>> {
             rows.push(map);
         }
     }
-    rows
+    Ok(rows)
 }
 
 fn sql_wrangler(root: &Path, state: &str, query: &str) -> Vec<Map<String, Value>> {
@@ -1174,8 +1230,13 @@ impl Log {
         self.wait_for_within(needle, WAIT)
     }
 
+    /// Waits up to `timeout` for a line containing `needle` and returns it.
+    ///
+    /// # Panics
+    ///
+    /// When no such line arrives in time; the message has the log since the mark.
     #[track_caller]
-    fn wait_for_within(&self, needle: &str, timeout: Duration) -> String {
+    pub fn wait_for_within(&self, needle: &str, timeout: Duration) -> String {
         let found = poll(timeout, || self.text().lines().find(|line| line.contains(needle)).map(str::to_owned));
         found.unwrap_or_else(|| panic!("no log line containing {needle:?} within {timeout:?}; log:\n{}", self.text()))
     }

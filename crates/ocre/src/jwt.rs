@@ -79,6 +79,7 @@ const HEADER: &str = r#"{"alg":"HS256","typ":"JWT"}"#;
 /// assert_eq!(locations[1], Location::Cookie("token"));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Location {
     /// `Authorization: Bearer <token>`, the default for API clients.
     Bearer,
@@ -193,7 +194,14 @@ impl Claims {
 /// assert_eq!(ocre::jwt::decode_with(&key, &token, ocre::now())?.sub, "42");
 /// # Ok::<(), ocre::Error>(())
 /// ```
+#[derive(Clone)]
 pub struct Key([u8; 32]);
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Key").field(&"[redacted]").finish()
+    }
+}
 
 impl Key {
     /// Derives the key from a `SECRET_KEY_BASE` value: HMAC-SHA256 of a fixed label.

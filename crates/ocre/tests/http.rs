@@ -105,6 +105,8 @@ fn responses_read_headers_and_text() {
     assert_eq!(response.header("ETag"), Some("\"v1\""));
     assert_eq!(response.header("missing"), None);
     assert_eq!(response.text(), "\u{fffd}a");
+    let json = Response::new(200, HeaderMap::new(), b"42".to_vec());
+    assert_eq!(json.json::<i32>().unwrap(), 42);
 }
 
 #[test]

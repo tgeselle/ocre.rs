@@ -28,6 +28,12 @@ fn emails_ids_and_tokens_are_replaced() {
     let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     assert_eq!(scrub(&format!("sha {digest}.")), "sha [secret].");
     assert_eq!(scrub(&"a".repeat(40)), "a".repeat(40), "letters only are words");
+    assert_eq!(
+        scrub("D1_ERROR: internal error; reference = 1a2b3c4d5e6f7g8h9i0j1k2l"),
+        "D1_ERROR: internal error; reference = [ref]"
+    );
+    assert_eq!(scrub("xreference = 1a2b3c4d5e6f"), "xreference = 1a2b3c4d5e6f");
+    assert_eq!(scrub("reference = short"), "reference = short");
 }
 
 #[test]

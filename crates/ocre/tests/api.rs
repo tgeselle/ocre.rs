@@ -108,4 +108,10 @@ fn page_links_list_next_prev_and_first() {
     );
     // A path that is not a valid header value yields no header rather than a failure.
     assert_eq!(link(first, "/api/\nposts", 50), None);
+    assert_eq!(Page::default(), Page { limit: Page::DEFAULT_LIMIT, offset: 0 });
+    assert_eq!(crate::support::block_on(crate::join(async { 1 }, async { 2 })), (1, 2));
+    assert_eq!(
+        crate::support::block_on(crate::try_join(async { Ok::<_, crate::Error>(1) }, async { Ok(2) })).unwrap(),
+        (1, 2)
+    );
 }

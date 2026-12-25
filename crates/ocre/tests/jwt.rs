@@ -90,6 +90,7 @@ fn the_key_comes_from_secret_key_base() {
     assert!(matches!(Key::from_secret(Some("short".into())), Err(Error::Internal(_))));
     // Not the session key: a JWT key never decrypts cookies and vice versa.
     assert_ne!(key().0.as_slice(), crate::session::key_from_secret(Some(SECRET.into())).unwrap().current.master());
+    assert_eq!(format!("{:?}", key().clone()), "Key(\"[redacted]\")");
 }
 
 #[test]

@@ -79,6 +79,7 @@ impl IntoResponse for Error {
 /// assert_eq!((page.status, page.message.as_str()), (StatusCode::NOT_FOUND, "Not found"));
 /// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ErrorPage {
     /// HTTP status of the response, e.g. `404`: `{{ error.status.as_u16() }}` in a template.
     pub status: StatusCode,

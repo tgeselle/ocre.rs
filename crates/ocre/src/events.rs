@@ -55,6 +55,7 @@ use crate::log::Logger;
 /// assert_eq!((event.name.as_str(), &event.payload["user_id"]), ("user.signed_up", &serde_json::json!(7)));
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Event {
     /// What happened, e.g. `order.placed`.
     pub name: String,

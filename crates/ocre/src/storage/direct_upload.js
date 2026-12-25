@@ -1,23 +1,19 @@
-// Ocre direct uploads (Active Storage's `direct_upload: true`) and rich text
-// embeds (Action Text attachments), served at
-// /ocre/direct-upload.js by `ocre::storage::direct_upload_script()`.
+// Direct uploads and rich text embeds.
 //
 // <input type="file" name="video" data-direct-upload-url="/videos/uploads">
 //
 // When its form is submitted, each chosen file goes straight from the browser
-// to R2: a POST to the input's URL (`storage::direct_upload` answers the signed
-// PUT), then the PUT itself. The form is then submitted without the file,
-// with hidden fields `video_key` (the signed key) and `video_filename` for
-// `storage::attach_direct_upload`. With `multiple`, the fields repeat.
+// to R2: a POST to the input's URL signs the PUT, then the PUT itself runs.
+// The form is then submitted without the file, with hidden fields `video_key`
+// (the signed key) and `video_filename`. With `multiple`, the fields repeat.
 //
 // <input type="file" name="video" data-multipart-upload-url="/videos/uploads">
 //
-// Large files (`storage::multipart_uploads`): the file is sent in parts, 4 at
-// a time, each retried 3 times. The finished parts are kept in localStorage,
-// so after a lost connection or a closed tab, choosing the same file again
-// sends only the missing parts. The form then gets the same hidden fields.
+// Large files: sent in parts, 4 at a time, each retried 3 times. Finished
+// parts are kept in localStorage so choosing the same file again resumes from
+// where it stopped.
 //
-// Events, dispatched on the input and bubbling (Active Storage's names):
+// Events, dispatched on the input and bubbling:
 // direct-uploads:start / direct-uploads:end on the form, and per file
 // direct-upload:start, direct-upload:progress (detail.progress, 0 to 100),
 // direct-upload:error (detail.error; call preventDefault() to skip the alert)
@@ -102,7 +98,7 @@
   // previous attempt at the same file (same URL, name, size and date).
   const multipart = async (input, file) => {
     const url = input.dataset.multipartUploadUrl;
-    const memory = `ocre-multipart:${url}:${file.name}:${file.size}:${file.lastModified}`;
+    const memory = `multipart-upload:${url}:${file.name}:${file.size}:${file.lastModified}`;
     const resumed = localStorage.getItem(memory) !== null;
     try {
       return await sendParts(input, file, url, memory);

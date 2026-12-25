@@ -12,9 +12,11 @@ use axum::{
 };
 use cookie::{Cookie, CookieJar, SameSite};
 
+#[cfg(test)]
+use crate::session::SESSION_COOKIE;
 use crate::{
     Error, Result,
-    session::{Keys, Rejection, SESSION_COOKIE, reject},
+    session::{Keys, Rejection, reject},
 };
 
 /// The request's cookies; what handlers set goes out with the response.
@@ -55,18 +57,30 @@ pub struct Cookies(Arc<Mutex<State>>);
 struct State {
     jar: CookieJar,
     keys: std::result::Result<Keys, String>,
+    session_cookie: String,
     secure: bool,
 }
 
 impl Cookies {
-    /// The cookies of a request; `secure` marks those set over HTTPS.
+    /// The cookies of a request with the default session cookie name (tests).
+    #[cfg(test)]
     pub(crate) fn from_headers(headers: &HeaderMap, keys: std::result::Result<Keys, String>, secure: bool) -> Self {
+        Self::from_headers_named(headers, keys, SESSION_COOKIE.to_owned(), secure)
+    }
+
+    /// The cookies of a request; `secure` marks those set over HTTPS.
+    pub(crate) fn from_headers_named(
+        headers: &HeaderMap,
+        keys: std::result::Result<Keys, String>,
+        session_cookie: String,
+        secure: bool,
+    ) -> Self {
         let mut jar = CookieJar::new();
         let cookies = headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok());
         for cookie in cookies.flat_map(Cookie::split_parse_encoded).filter_map(std::result::Result::ok) {
             jar.add_original(cookie.into_owned());
         }
-        Self(Arc::new(Mutex::new(State { jar, keys, secure })))
+        Self(Arc::new(Mutex::new(State { jar, keys, session_cookie, secure })))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -159,16 +173,20 @@ impl Cookies {
     }
 
     fn build(&self, name: &str, value: &str, max_age: Option<Duration>) -> Result<Cookie<'static>> {
-        if name == SESSION_COOKIE {
+        let (session_cookie, secure) = {
+            let state = self.state();
+            (state.session_cookie.clone(), state.secure)
+        };
+        if name == session_cookie {
             return Err(Error::internal(format!(
-                "`{SESSION_COOKIE}` is the session cookie. Fix: store the value in the `Session`, or pick another cookie name"
+                "`{session_cookie}` is the session cookie. Fix: store the value in the `Session`, or pick another cookie name"
             )));
         }
         let mut cookie = Cookie::build((name.to_owned(), value.to_owned()))
             .path("/")
             .http_only(true)
             .same_site(SameSite::Lax)
-            .secure(self.state().secure)
+            .secure(secure)
             .build();
         if let Some(max_age) = max_age {
             cookie.set_max_age(cookie::time::Duration::seconds(i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX)));

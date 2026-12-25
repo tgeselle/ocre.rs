@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// GitHub's API refuses requests without a `User-Agent`.
-const USER_AGENT: &str = "ocre (https://github.com/tgeselle/ocre.rs)";
+const USER_AGENT: &str = "oauth-client/1";
 
 /// Trades the authorization `code` from the callback for an access token (one subrequest).
 ///

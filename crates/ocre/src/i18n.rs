@@ -418,6 +418,34 @@ impl Catalog {
         I18n { catalog: self, index: self.find(code).unwrap_or(0), scope: "" }
     }
 
+    /// Resolves the best locale for a request path and headers: path prefix,
+    /// else `locale` cookie, else `Accept-Language`, else default locale.
+    ///
+    /// Useful in error pages (`ocre::error_page`) and outer middleware where
+    /// the [`I18n`] extractor has not run.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::LazyLock;
+    /// use axum::http::{HeaderMap, HeaderValue};
+    ///
+    /// static LOCALES: ocre::i18n::Locales = LazyLock::new(|| {
+    ///     ocre::i18n::Catalog::load(&[("en", "en:\n"), ("fr", "fr:\n")]).unprefixed_default()
+    /// });
+    ///
+    /// let mut headers = HeaderMap::new();
+    /// headers.insert("accept-language", HeaderValue::from_static("fr-FR,fr;q=0.9"));
+    /// assert_eq!(LOCALES.resolve("/fr/about", &HeaderMap::new()).locale(), "fr");
+    /// assert_eq!(LOCALES.resolve("/unknown", &headers).locale(), "fr");
+    /// assert_eq!(LOCALES.resolve("/unknown", &HeaderMap::new()).locale(), "en");
+    /// ```
+    pub fn resolve(&'static self, path: &str, headers: &HeaderMap) -> I18n {
+        let first = path.trim_start_matches('/').split('/').next().unwrap_or_default();
+        let index = self.find(first).or_else(|| self.preferred(headers)).unwrap_or(0);
+        I18n { catalog: self, index, scope: "" }
+    }
+
     fn find(&self, code: &str) -> Option<usize> {
         self.tables.iter().position(|table| table.code.eq_ignore_ascii_case(code))
     }
@@ -505,7 +533,8 @@ fn group<'t>(entries: Vec<(String, Cow<'t, str>)>) -> BTreeMap<String, Value<'t>
 /// let invalid = Problem::Invalid { locale: "fr".into(), line: 3, message: "expected `key: value`".into() };
 /// assert_eq!(invalid.to_string(), "locales/fr.yml:3: expected `key: value`");
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Problem {
     /// The file is not valid locale YAML; nothing in it is used.
     Invalid {
@@ -904,9 +933,8 @@ impl I18n {
                 attribute(url)
             ));
         }
-        if let Some((_, default)) = alternates.first() {
-            links.push(format!("<link rel=\"alternate\" hreflang=\"x-default\" href=\"{}\">", attribute(default)));
-        }
+        let (_, default) = &alternates[0];
+        links.push(format!("<link rel=\"alternate\" hreflang=\"x-default\" href=\"{}\">", attribute(default)));
         links.join("\n")
     }
 
@@ -1102,7 +1130,11 @@ async fn default_page(mut request: Request, next: Next) -> Response {
     if let Some(index) = catalog.preferred(request.headers()).filter(|&index| index != 0 && read) {
         let uri = request.uri();
         let query = uri.query().map(|query| format!("?{query}")).unwrap_or_default();
-        return Redirect::to(&format!("{}{query}", catalog.locale_ref(index).path(uri.path()))).into_response();
+        let mut response =
+            Redirect::to(&format!("{}{query}", catalog.locale_ref(index).path(uri.path()))).into_response();
+        response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Language, Cookie"));
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+        return response;
     }
     request.extensions_mut().insert(DefaultLocalePage);
     next.run(request).await

@@ -1307,7 +1307,7 @@ pub fn escape_like(text: &str) -> String {
 /// assert_eq!(page.previous_page(), Some(Page { limit: 2, offset: 0 }));
 /// assert_eq!(serde_json::to_string(&page).unwrap(), r#"{"items":["a","b"],"total":5,"limit":2,"offset":2}"#);
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Paginated<T> {
     /// The rows of this page.
     pub items: Vec<T>,

@@ -53,6 +53,59 @@ fn cache_control_values() {
     let response = (CacheControl::public(hour), ETag::new("v1"), "body").into_response();
     assert_eq!(response.headers()[header::CACHE_CONTROL], "public, max-age=3600");
     assert_eq!(response.headers()[header::ETAG], ETag::new("v1").as_str());
+
+    let edge = CacheControl::public(Duration::from_secs(60))
+        .s_maxage(hour)
+        .stale_while_revalidate(Duration::from_secs(30))
+        .stale_if_error(Duration::from_secs(86_400))
+        .must_revalidate()
+        .immutable();
+    assert_eq!(
+        edge.to_string(),
+        "public, max-age=60, s-maxage=3600, stale-while-revalidate=30, stale-if-error=86400, must-revalidate, immutable"
+    );
+    assert_eq!(CacheControl::private(Duration::from_secs(60)).s_maxage(hour).to_string(), "private, max-age=60");
+    let cdn = CacheControl::public(hour).stale_while_revalidate(Duration::from_secs(120)).for_cdn();
+    assert_eq!(cdn.to_string(), "public, max-age=3600, stale-while-revalidate=120");
+    let response = (CacheControl::public(Duration::from_secs(60)), cdn, "page").into_response();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(response.headers()["cdn-cache-control"], "public, max-age=3600, stale-while-revalidate=120");
+}
+
+#[test]
+fn edge_cache_url_and_policy_checks() {
+    assert!(check_edge_url("https://example.com/posts/1").is_ok());
+    assert!(check_edge_url("http://localhost:8787/").is_ok());
+    for bad in ["", "/posts/1", "https://", "https:///path", "ftp://example.com/a"] {
+        assert!(check_edge_url(bad).is_err(), "{bad}");
+    }
+
+    let headers_of = |pairs: &[(&str, &str)]| {
+        let mut map = HeaderMap::new();
+        for (k, v) in pairs {
+            map.append(HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap());
+        }
+        map
+    };
+    assert!(is_edge_cacheable(StatusCode::OK, &headers_of(&[("cache-control", "public, max-age=60")])));
+    assert!(is_edge_cacheable(StatusCode::OK, &headers_of(&[("cache-control", "public, max-age=0, s-maxage=3600")])));
+    assert!(is_edge_cacheable(
+        StatusCode::OK,
+        &headers_of(&[("cache-control", "private, no-cache"), ("cdn-cache-control", "public, max-age=300")])
+    ));
+    assert!(!is_edge_cacheable(StatusCode::NOT_FOUND, &headers_of(&[("cache-control", "public, max-age=60")])));
+    assert!(!is_edge_cacheable(StatusCode::OK, &headers_of(&[])));
+    assert!(!is_edge_cacheable(StatusCode::OK, &headers_of(&[("cache-control", "private, max-age=60")])));
+    assert!(!is_edge_cacheable(StatusCode::OK, &headers_of(&[("cache-control", "no-store")])));
+    assert!(!is_edge_cacheable(StatusCode::OK, &headers_of(&[("cache-control", "public, max-age=0")])));
+    assert!(!is_edge_cacheable(
+        StatusCode::OK,
+        &headers_of(&[("cache-control", "public, max-age=60"), ("set-cookie", "sid=abc")])
+    ));
+    assert!(!is_edge_cacheable(
+        StatusCode::OK,
+        &headers_of(&[("cache-control", "public, max-age=60"), ("vary", "Accept-Encoding, *")])
+    ));
 }
 
 #[test]

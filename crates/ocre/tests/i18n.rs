@@ -346,6 +346,12 @@ fn unprefixed_default_paths_and_alternates() {
         ]
     );
     assert_eq!((UNPREFIXED.locale("ar").dir(), en.dir()), ("rtl", "ltr"));
+
+    let mut headers = HeaderMap::new();
+    headers.insert("accept-language", HeaderValue::from_static("fr-FR,fr;q=0.9"));
+    assert_eq!(UNPREFIXED.resolve("/ar/help", &headers).locale(), "ar");
+    assert_eq!(UNPREFIXED.resolve("/missing", &headers).locale(), "fr");
+    assert_eq!(UNPREFIXED.resolve("/missing", &HeaderMap::new()).locale(), "en");
 }
 
 #[test]
@@ -395,4 +401,19 @@ fn alternate_links_name_every_locale_and_escape_urls() {
     );
     assert_eq!(links.matches("rel=\"alternate\"").count(), 5, "4 locales and x-default: {links}");
     assert!(links.ends_with("hreflang=\"x-default\" href=\"https://ex.com/a?b=1&amp;c=&quot;/en/faq\">"), "{links}");
+}
+
+#[test]
+fn group_and_namespace_skip_shadowed_and_incomplete_plurals() {
+    let grouped = group(vec![
+        ("posts".to_owned(), Cow::Borrowed("Posts")),
+        ("posts.one".to_owned(), Cow::Borrowed("1 post")),
+        ("posts.other".to_owned(), Cow::Borrowed("N posts")),
+    ]);
+    assert_eq!(grouped.get("posts"), Some(&Value::Text(Cow::Borrowed("Posts"))));
+
+    static INCOMPLETE: Locales =
+        LazyLock::new(|| Catalog::load(&[("en", "en:\n  ns:\n    count:\n      one: \"1\"\n    ok: \"yes\"\n")]));
+    let texts = INCOMPLETE.locale("en").namespace("ns");
+    assert_eq!(texts.into_iter().collect::<Vec<_>>(), [("ok", "yes")]);
 }

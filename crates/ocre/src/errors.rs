@@ -92,6 +92,7 @@ pub use scrub::scrub;
 /// assert_eq!(ocre::errors::Severity::Warning.as_str(), "warning");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Severity {
     /// A failure: the default of [`Reporter::record`] and of Ocre's own reports.
     Error,
@@ -251,6 +252,7 @@ impl Options {
 /// assert_eq!(report.context["plan"], "free");
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Report {
     /// The error's type, e.g. `ocre::error::Error` (Sentry's exception type).
     pub class: String,
@@ -283,7 +285,7 @@ pub struct Report {
 /// };
 /// # let _ = delivery;
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delivery {
     /// Where to `POST`.
     pub url: String,
@@ -637,6 +639,11 @@ fn parse_dsn(dsn: &str) -> Option<(&str, &str, &str, &str)> {
     valid.then_some((scheme, key, host, project))
 }
 
+/// Matched axum route template attached to the response by `serve_with`
+/// (`GET /posts/{id}`), for `ocre.request` error grouping.
+#[derive(Debug, Clone)]
+pub(crate) struct MatchedRoute(pub String);
+
 /// What the development error page shows of the request.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RequestDetails {
@@ -699,11 +706,14 @@ pub(crate) async fn finish(
     use axum::http::HeaderValue;
 
     if let Some(crate::error::InternalError(message)) = response.extensions_mut().remove() {
-        let context = Map::from_iter([
+        let mut context = Map::from_iter([
             ("request_id".to_owned(), Value::from(request.request_id.as_str())),
             ("method".to_owned(), Value::from(request.method.as_str())),
             ("path".to_owned(), Value::from(request.path.as_str())),
         ]);
+        if let Some(route) = response.extensions_mut().remove::<MatchedRoute>() {
+            context.insert("route".to_owned(), Value::from(route.0));
+        }
         reporter.report_unhandled(&message, "ocre.request", context, true);
         if dev {
             response = dev_response(response, &message, request, timings).await;

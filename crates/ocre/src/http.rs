@@ -254,10 +254,7 @@ impl Request {
     /// assert_eq!(request.body_bytes(), Some(b"[1,2]".as_slice()));
     /// ```
     pub fn json(self, value: &impl Serialize) -> Self {
-        match serde_json::to_vec(value) {
-            Ok(body) => self.body(body, "application/json"),
-            Err(err) => self.invalid(format!("the JSON body cannot be serialized: {err}")),
-        }
+        self.with_encoded(serde_json::to_vec(value).map_err(|err| err.to_string()), "application/json", "JSON")
     }
 
     /// Sends `value` as a form (`Content-Type: application/x-www-form-urlencoded`).
@@ -269,9 +266,17 @@ impl Request {
     /// assert_eq!(request.body_bytes(), Some(b"grant_type=client_credentials".as_slice()));
     /// ```
     pub fn form(self, value: &impl Serialize) -> Self {
-        match serde_urlencoded::to_string(value) {
-            Ok(body) => self.body(body.into_bytes(), "application/x-www-form-urlencoded"),
-            Err(err) => self.invalid(format!("the form body cannot be serialized: {err}")),
+        self.with_encoded(
+            serde_urlencoded::to_string(value).map(String::into_bytes).map_err(|err| err.to_string()),
+            "application/x-www-form-urlencoded",
+            "form",
+        )
+    }
+
+    fn with_encoded(self, encoded: std::result::Result<Vec<u8>, String>, content_type: &str, kind: &str) -> Self {
+        match encoded {
+            Ok(body) => self.set_body(body, content_type),
+            Err(err) => self.invalid(format!("the {kind} body cannot be serialized: {err}")),
         }
     }
 
@@ -283,9 +288,13 @@ impl Request {
     /// let request = ocre::http::Request::put("https://example.com/a.txt").body(b"hello".to_vec(), "text/plain");
     /// assert_eq!(request.headers(), [("content-type".to_owned(), "text/plain".to_owned())]);
     /// ```
-    pub fn body(mut self, bytes: impl Into<Vec<u8>>, content_type: &str) -> Self {
+    pub fn body(self, bytes: impl Into<Vec<u8>>, content_type: &str) -> Self {
+        self.set_body(bytes.into(), content_type)
+    }
+
+    fn set_body(mut self, bytes: Vec<u8>, content_type: &str) -> Self {
         self.headers.retain(|(name, _)| name != "content-type");
-        self.body = Some(bytes.into());
+        self.body = Some(bytes);
         self.header("content-type", content_type)
     }
 
@@ -456,13 +465,18 @@ impl Response {
     /// assert!(response.json::<serde_json::Value>().unwrap_err().to_string().contains("<html>"));
     /// ```
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
-        serde_json::from_slice(&self.body).map_err(|err| {
-            Error::internal(format!(
-                "{} answered a body that is not the JSON expected ({err}): {}",
-                self.request,
-                self.excerpt()
-            ))
-        })
+        match serde_json::from_slice(&self.body) {
+            Ok(value) => Ok(value),
+            Err(err) => Err(self.json_error(err)),
+        }
+    }
+
+    fn json_error(&self, err: serde_json::Error) -> Error {
+        Error::internal(format!(
+            "{} answered a body that is not the JSON expected ({err}): {}",
+            self.request,
+            self.excerpt()
+        ))
     }
 
     /// `self` when the status is 2xx, else an error naming the request, the status and the start of the body.

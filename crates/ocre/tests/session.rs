@@ -221,7 +221,14 @@ fn extractors_need_the_middleware() {
     use axum::extract::FromRequestParts;
     let (mut parts, ()) = axum::http::Request::new(()).into_parts();
     let err = crate::support::block_on(Session::from_request_parts(&mut parts, &())).err().unwrap();
+    assert!(err.to_string().contains("internal error"));
     assert_eq!(err.into_response().status(), 500);
+    let rej = Rejection::from(Error::NotFound);
+    assert!(matches!(rej.into_error(), Error::NotFound));
+    let as_err: Error = Rejection::from(Error::NotFound).into();
+    assert!(matches!(as_err, Error::NotFound));
+    let as_api: crate::ApiError = Rejection::from(Error::NotFound).into();
+    assert_eq!(as_api.into_response().status(), 404);
 
     parts.extensions.insert(Session::from_headers(&HeaderMap::new(), key(), true));
     assert!(crate::support::block_on(Flash::from_request_parts(&mut parts, &())).unwrap().is_empty());
@@ -236,4 +243,38 @@ fn percent_encoded_cookies_decode() {
         let session = Session::from_headers(&headers(&cookie_pair(&set)), key(), true);
         assert_eq!(session.get::<i32>("n").unwrap(), Some(n), "{set:?}");
     }
+}
+
+#[test]
+fn custom_session_cookie_name_and_key_cache() {
+    assert_eq!(cookie_name(None).unwrap(), SESSION_COOKIE);
+    assert_eq!(cookie_name(Some("   ")).unwrap(), SESSION_COOKIE);
+    assert_eq!(cookie_name(Some(" sid ")).unwrap(), "sid");
+    assert_eq!(cookie_name(Some("__Host-session")).unwrap(), "__Host-session");
+    assert!(cookie_name(Some("bad name")).unwrap_err().contains("SESSION_COOKIE"));
+    assert!(cookie_name(Some("bad;name")).is_err());
+
+    let first = cached_keys(Some(SECRET.to_owned()), None).unwrap();
+    let second = cached_keys(Some(SECRET.to_owned()), None).unwrap();
+    let other = cached_keys(Some(SECRET.replace('0', "1")), None).unwrap();
+    assert_eq!(first.current.master(), second.current.master());
+    assert_ne!(first.current.master(), other.current.master());
+
+    let session = Session::from_headers_named(&HeaderMap::new(), key(), Ok("sid".into()), true);
+    session.insert("user_id", 11).unwrap();
+    let set = session.set_cookie().unwrap().unwrap();
+    let text = set.to_str().unwrap();
+    assert!(text.starts_with("sid="), "{text}");
+    assert!(!text.contains("ocre"), "{text}");
+
+    let again = Session::from_headers_named(&headers(&cookie_pair(&set)), key(), Ok("sid".into()), true);
+    assert_eq!(again.get::<i64>("user_id").unwrap(), Some(11));
+
+    let bad = Session::from_headers_named(&HeaderMap::new(), key(), Err("bad cookie".into()), true);
+    assert!(bad.insert("x", 1).is_err());
+
+    // Corrupted `_flash` non-object entry does not panic on flash().
+    let session = Session::from_headers(&HeaderMap::new(), key(), true);
+    session.insert("_flash", "not-an-object").unwrap();
+    session.flash("notice", "ignored").unwrap();
 }

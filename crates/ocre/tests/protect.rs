@@ -30,7 +30,16 @@ fn app(key: std::result::Result<Keys, String>, origins: &str) -> Router {
                 Ok::<_, crate::Error>("set")
             }),
         );
-    wrap(router, Config { keys: key, allowed_origins: parse_origins(Some(origins.to_owned())), allowed_hosts: vec![] })
+    wrap(
+        router,
+        Config {
+            keys: key,
+            session_cookie: Ok(crate::SESSION_COOKIE.to_owned()),
+            allowed_origins: parse_origins(Some(origins.to_owned())),
+            allowed_hosts: vec![],
+            dev: true,
+        },
+    )
 }
 
 fn send(app: &mut Router, request: Request<Body>) -> Response {
@@ -71,8 +80,13 @@ fn parses_and_checks_allowed_hosts() {
 #[test]
 fn blocked_hosts_get_403_before_the_app() {
     let router = Router::new().route("/", get(|| async { "home" }));
-    let config =
-        Config { keys: key(), allowed_origins: vec![], allowed_hosts: parse_hosts(Some("example.com".into())) };
+    let config = Config {
+        keys: key(),
+        session_cookie: Ok(crate::SESSION_COOKIE.to_owned()),
+        allowed_origins: vec![],
+        allowed_hosts: parse_hosts(Some("example.com".into())),
+        dev: true,
+    };
     let mut app = wrap(router, config);
     let response = send(&mut app, request("GET", "https://evil.dev/", &[]));
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -176,7 +190,16 @@ fn session_errors_become_responses() {
             Ok::<_, crate::Error>("ok")
         }),
     );
-    let mut app = wrap(router, Config { keys: key(), allowed_origins: vec![], allowed_hosts: vec![] });
+    let mut app = wrap(
+        router,
+        Config {
+            keys: key(),
+            session_cookie: Ok(crate::SESSION_COOKIE.to_owned()),
+            allowed_origins: vec![],
+            allowed_hosts: vec![],
+            dev: true,
+        },
+    );
     assert_eq!(send(&mut app, request("GET", "http://localhost/big", &[])).status(), 500);
 }
 
@@ -206,4 +229,32 @@ fn cors_only_for_allowed_origins() {
 fn cookies_set_by_handlers_go_out_with_the_response() {
     let response = send(&mut app(key(), ""), request("GET", "/theme", &[]));
     assert_eq!(response.headers()[header::SET_COOKIE], "theme=dark; HttpOnly; SameSite=Lax; Path=/");
+}
+
+#[test]
+fn release_mode_forbids_without_leaking_config_names() {
+    let router = Router::new()
+        .route("/", get(|| async { "home" }))
+        .route("/login", post(|session: Session| async move { session.insert("u", 1) }));
+    let config = Config {
+        keys: key(),
+        session_cookie: Ok("sid".into()),
+        allowed_origins: vec![],
+        allowed_hosts: parse_hosts(Some("example.com".into())),
+        dev: false,
+    };
+    let mut app = wrap(router, config);
+
+    let blocked = send(&mut app, request("GET", "https://evil.dev/", &[]));
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_text(blocked), "Forbidden");
+
+    let csrf = send(&mut app, request("POST", "https://example.com/login", &[("sec-fetch-site", "cross-site")]));
+    assert_eq!(csrf.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_text(csrf), "Forbidden");
+
+    let ok = send(&mut app, request("POST", "https://example.com/login", &[("sec-fetch-site", "same-origin")]));
+    assert_eq!(ok.status(), StatusCode::OK);
+    let cookie = ok.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.starts_with("sid=") && !cookie.contains("ocre"), "{cookie}");
 }

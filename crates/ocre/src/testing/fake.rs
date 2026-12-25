@@ -169,7 +169,7 @@ impl FakeServer {
 /// Reads one request from `stream`, records it, and writes the answer.
 fn serve(stream: TcpStream, state: &Mutex<State>) {
     let Ok(mut writer) = stream.try_clone() else { return };
-    let Some(request) = read_request(BufReader::new(stream)) else { return };
+    let Some(request) = read_request(&mut BufReader::new(stream)) else { return };
     let answer = {
         let mut state = state.lock().expect("FakeServer state");
         let answer = state
@@ -200,7 +200,7 @@ fn serve(stream: TcpStream, state: &Mutex<State>) {
 }
 
 /// Parses an HTTP/1.1 request: request line, headers, then a `Content-Length` or chunked body.
-pub(crate) fn read_request(mut reader: impl std::io::BufRead) -> Option<ReceivedRequest> {
+pub(crate) fn read_request(reader: &mut dyn std::io::BufRead) -> Option<ReceivedRequest> {
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let mut parts = line.split_whitespace();

@@ -386,12 +386,12 @@ where
                 continue;
             }
         };
-        let (name, result) = match envelope.payload {
-            Payload::Mail(email) => ("mail".to_owned(), super::mail::deliver(ctx.env(), *email).await),
+        let (name, is_mail, result) = match envelope.payload {
+            Payload::Mail(email) => ("mail".to_owned(), true, super::mail::deliver(ctx.env(), *email).await),
             Payload::Job(value) => {
                 let name = job_name(&value).to_owned();
                 match decode_job::<J>(value) {
-                    Ok(job) => (name, perform(ctx.fresh(), job).await),
+                    Ok(job) => (name, false, perform(ctx.fresh(), job).await),
                     Err(reason) => {
                         worker::console_error!("{LOG_PREFIX} dropped message {}: {reason}", message.id());
                         message.ack();
@@ -400,8 +400,10 @@ where
                 }
             }
         };
+        let suppressed_mail = is_mail && result.as_ref().is_err_and(crate::mail::is_suppressed);
         let outcome = match &result {
             Ok(()) => "done",
+            Err(_) if suppressed_mail => "discarded",
             Err(err) if discards(err) => "discarded",
             Err(_) => "retried",
         };
@@ -409,6 +411,10 @@ where
         match result {
             Ok(()) => {
                 worker::console_log!("{LOG_PREFIX} {name} done");
+                message.ack();
+            }
+            Err(err) if suppressed_mail => {
+                ctx.log().warn(format_args!("{LOG_PREFIX} {name} skipped (recipient suppressed): {err}"));
                 message.ack();
             }
             Err(err) if discards(&err) => {

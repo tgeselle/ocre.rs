@@ -11,9 +11,9 @@ use crate::{
     Error, Result,
     jobs::{DEFAULT_QUEUE, Payload},
     mail::{
-        APP_URL, Adapter, Attachment, EMAIL_BINDING, Email, Failure, LOG_PREFIX, MAIL_ADAPTER, MAIL_FROM, Message,
-        Outgoing, RESEND_API_KEY, RESEND_URL, absolute_url, adapter_for, cloudflare_error, cloudflare_fails_over,
-        resend_error, resend_fails_over, resend_key,
+        Adapter, Attachment, EMAIL_BINDING, Email, Failure, LOG_PREFIX, MAIL_ADAPTER, MAIL_FROM, Message, Outgoing,
+        RESEND_API_KEY, RESEND_URL, adapter_for, cloudflare_error, cloudflare_fails_over, resend_error,
+        resend_fails_over, resend_key,
     },
 };
 
@@ -170,7 +170,7 @@ fn var(env: &Env, name: &str) -> Option<String> {
 /// # let _ = reset_email;
 /// ```
 pub fn url(ctx: &Ctx, path: &str) -> Result<String> {
-    absolute_url(var(ctx.env(), APP_URL), path)
+    super::url(ctx, path)
 }
 
 pub(crate) async fn deliver(env: &Env, email: Email) -> Result<()> {

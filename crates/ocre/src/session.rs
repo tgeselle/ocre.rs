@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use axum::{
     extract::FromRequestParts,
     http::{HeaderMap, HeaderValue, header, request::Parts},
+    response::{IntoResponse, Response},
 };
 use cookie::{Cookie, CookieJar, Key, SameSite};
 use serde::{Serialize, de::DeserializeOwned};
@@ -19,24 +20,72 @@ use serde_json::{Map, Value};
 
 use crate::{Error, Result};
 
-/// Extractor failures render as HTML pages in full-stack apps and as JSON in
-/// API-only apps.
-#[cfg(feature = "html")]
-pub(crate) type Rejection = Error;
-#[cfg(not(feature = "html"))]
-pub(crate) type Rejection = crate::ApiError;
+/// Rejection returned by Ocre's extractors ([`Session`], [`Flash`],
+/// [`Cookies`](crate::Cookies), [`I18n`](crate::i18n::I18n), [`Page`](crate::Page),
+/// `WebSocketUpgrade`).
+///
+/// Renders as an HTML error response when the `html` feature is enabled and as a
+/// JSON [`ApiError`](crate::ApiError) otherwise, behind a single feature-invariant
+/// type so enabling `html` is strictly additive. Converts into [`Error`] and
+/// [`ApiError`](crate::ApiError) via `?`.
+#[derive(Debug)]
+pub struct Rejection(Error);
 
-#[cfg(feature = "html")]
-pub(crate) fn reject(err: Error) -> Rejection {
-    err
+impl Rejection {
+    /// Returns the underlying [`Error`].
+    pub fn into_error(self) -> Error {
+        self.0
+    }
 }
 
-#[cfg(not(feature = "html"))]
-pub(crate) fn reject(err: Error) -> Rejection {
-    crate::ApiError::from(err)
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
-/// Name of the session cookie: `_ocre_session`.
+impl std::error::Error for Rejection {}
+
+impl From<Error> for Rejection {
+    fn from(err: Error) -> Self {
+        Self(err)
+    }
+}
+
+impl From<Rejection> for Error {
+    fn from(rejection: Rejection) -> Self {
+        rejection.0
+    }
+}
+
+impl From<Rejection> for crate::ApiError {
+    fn from(rejection: Rejection) -> Self {
+        Self::from(rejection.0)
+    }
+}
+
+impl IntoResponse for Rejection {
+    fn into_response(self) -> Response {
+        #[cfg(feature = "html")]
+        {
+            self.0.into_response()
+        }
+        #[cfg(not(feature = "html"))]
+        {
+            crate::ApiError::from(self.0).into_response()
+        }
+    }
+}
+
+pub(crate) fn reject(err: Error) -> Rejection {
+    Rejection(err)
+}
+
+/// Default name of the session cookie: `_ocre_session`.
+///
+/// Override it with the [`SESSION_COOKIE_VAR`] Worker variable (`SESSION_COOKIE`)
+/// or [`ServeOptions::session_cookie`](crate::ServeOptions::session_cookie) when
+/// you want a neutral cookie name (such as `sid` or `__Host-session`).
 ///
 /// The cookie is `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` on HTTPS
 /// requests.
@@ -47,6 +96,20 @@ pub(crate) fn reject(err: Error) -> Rejection {
 /// assert_eq!(ocre::SESSION_COOKIE, "_ocre_session");
 /// ```
 pub const SESSION_COOKIE: &str = "_ocre_session";
+
+/// Name of the Worker variable overriding the session cookie's name: `SESSION_COOKIE`.
+///
+/// Unset or empty keeps the default [`SESSION_COOKIE`] (`_ocre_session`). Set it
+/// in `cloudflare.config.ts` (`SESSION_COOKIE: bindings.text("sid")`) or via
+/// [`ServeOptions::session_cookie`](crate::ServeOptions::session_cookie) so
+/// production responses carry no framework-specific cookie name.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(ocre::SESSION_COOKIE_VAR, "SESSION_COOKIE");
+/// ```
+pub const SESSION_COOKIE_VAR: &str = "SESSION_COOKIE";
 /// Name of the Worker secret the session encryption key is derived from: `SECRET_KEY_BASE`.
 ///
 /// It must be at least 64 characters. `ocre secret` generates one, `ocre new`
@@ -114,6 +177,62 @@ pub(crate) fn keys_from_secrets(secret: Option<String>, previous: Option<String>
     let current = Key::derive_from(checked_secret(secret)?.as_bytes());
     let previous = previous_secrets(previous)?.iter().map(|secret| Key::derive_from(secret.as_bytes())).collect();
     Ok(Keys { current, previous })
+}
+
+type KeyCache = Option<(Option<String>, Option<String>, std::result::Result<Keys, String>)>;
+
+/// Isolate-level cache for derived cookie keys so HKDF only runs once per secret rotation.
+static KEY_CACHE: Mutex<KeyCache> = Mutex::new(None);
+
+/// Like [`keys_from_secrets`], reusing the derived keys across requests in the same Worker isolate.
+pub(crate) fn cached_keys(secret: Option<String>, previous: Option<String>) -> std::result::Result<Keys, String> {
+    let mut guard = KEY_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((cached_secret, cached_prev, cached_keys)) = guard.as_ref()
+        && *cached_secret == secret
+        && *cached_prev == previous
+    {
+        return cached_keys.clone();
+    }
+    let derived = keys_from_secrets(secret.clone(), previous.clone());
+    *guard = Some((secret, previous, derived.clone()));
+    derived
+}
+
+/// Resolves the session cookie name from `SESSION_COOKIE` / `ServeOptions`.
+/// Empty or `None` uses [`SESSION_COOKIE`]; non-token characters fail with a fix.
+pub(crate) fn cookie_name(configured: Option<&str>) -> std::result::Result<String, String> {
+    let Some(name) = configured.map(str::trim).filter(|name| !name.is_empty()) else {
+        return Ok(SESSION_COOKIE.to_owned());
+    };
+    let valid = name.bytes().all(|b| {
+        b.is_ascii_graphic()
+            && !matches!(
+                b,
+                b'(' | b')'
+                    | b'<'
+                    | b'>'
+                    | b'@'
+                    | b','
+                    | b';'
+                    | b':'
+                    | b'\\'
+                    | b'"'
+                    | b'/'
+                    | b'['
+                    | b']'
+                    | b'?'
+                    | b'='
+                    | b'{'
+                    | b'}'
+            )
+    });
+    if valid {
+        Ok(name.to_owned())
+    } else {
+        Err(format!(
+            "{SESSION_COOKIE_VAR} `{name}` is not a valid HTTP cookie name. Fix: use an ASCII token such as \"sid\" or \"__Host-session\""
+        ))
+    }
 }
 
 /// The values of `SECRET_KEY_BASE_PREVIOUS`, each checked like `SECRET_KEY_BASE`.
@@ -201,6 +320,7 @@ pub struct Session(Arc<Mutex<State>>);
 
 struct State {
     keys: std::result::Result<Keys, String>,
+    cookie_name: std::result::Result<String, String>,
     /// Encrypted cookie value from the request, decrypted on first use.
     cookie: Option<String>,
     loaded: bool,
@@ -216,13 +336,18 @@ impl State {
         self.keys.as_ref().map(|keys| &keys.current).map_err(|err| Error::internal(err.clone()))
     }
 
+    fn cookie_name(&self) -> Result<&str> {
+        self.cookie_name.as_deref().map_err(|err| Error::internal(err.clone()))
+    }
+
     /// The session data in `value`, and whether it was encrypted with a previous key.
     fn decrypt(&self, value: String) -> Result<(Option<Map<String, Value>>, bool)> {
         let keys = self.keys.as_ref().map_err(|err| Error::internal(err.clone()))?;
+        let name = self.cookie_name()?.to_owned();
         let mut jar = CookieJar::new();
-        jar.add_original(Cookie::new(SESSION_COOKIE, value));
+        jar.add_original(Cookie::new(name.clone(), value));
         for (index, key) in std::iter::once(&keys.current).chain(&keys.previous).enumerate() {
-            if let Some(cookie) = jar.private(key).get(SESSION_COOKIE) {
+            if let Some(cookie) = jar.private(key).get(&name) {
                 return Ok((serde_json::from_str(cookie.value()).ok(), index > 0));
             }
         }
@@ -231,19 +356,33 @@ impl State {
 }
 
 impl Session {
-    /// Session for a request with these headers. `secure` marks the cookie
-    /// `Secure` (HTTPS requests).
+    /// Session for a request with these headers and the default [`SESSION_COOKIE`] name.
+    #[cfg(test)]
     pub(crate) fn from_headers(headers: &HeaderMap, keys: std::result::Result<Keys, String>, secure: bool) -> Self {
-        let cookie = headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(Cookie::split_parse_encoded)
-            .filter_map(std::result::Result::ok)
-            .find(|cookie| cookie.name() == SESSION_COOKIE)
-            .map(|cookie| cookie.value().to_owned());
+        Self::from_headers_named(headers, keys, Ok(SESSION_COOKIE.to_owned()), secure)
+    }
+
+    /// Session for a request with these headers and configured cookie name.
+    /// `secure` marks the cookie `Secure` (HTTPS requests).
+    pub(crate) fn from_headers_named(
+        headers: &HeaderMap,
+        keys: std::result::Result<Keys, String>,
+        cookie_name: std::result::Result<String, String>,
+        secure: bool,
+    ) -> Self {
+        let cookie = cookie_name.as_deref().ok().and_then(|name| {
+            headers
+                .get_all(header::COOKIE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(Cookie::split_parse_encoded)
+                .filter_map(std::result::Result::ok)
+                .find(|cookie| cookie.name() == name)
+                .map(|cookie| cookie.value().to_owned())
+        });
         Self(Arc::new(Mutex::new(State {
             keys,
+            cookie_name,
             cookie,
             loaded: false,
             data: Map::new(),
@@ -284,9 +423,10 @@ impl Session {
         Ok(state)
     }
 
-    /// The loaded state, marked as changed. Fails without a key, before any change.
+    /// The loaded state, marked as changed. Fails without a key or valid cookie name, before any change.
     fn writable(&self) -> Result<MutexGuard<'_, State>> {
         let mut state = self.loaded()?;
+        state.cookie_name()?;
         state.key()?;
         state.changed = true;
         Ok(state)
@@ -572,19 +712,19 @@ impl Session {
         if !state.changed {
             return Ok(None);
         }
-        let (key, data) = (state.key()?, &state.data);
+        let (key, name, data) = (state.key()?, state.cookie_name()?.to_owned(), &state.data);
         let mut cookie = if data.is_empty() {
             // Not `make_removal`: it reads the clock, which panics on
             // wasm32-unknown-unknown. A past date and Max-Age=0 do the same.
-            let mut cookie = Cookie::from(SESSION_COOKIE);
+            let mut cookie = Cookie::from(name);
             cookie.set_max_age(cookie::time::Duration::ZERO);
             cookie.set_expires(cookie::time::OffsetDateTime::UNIX_EPOCH);
             cookie
         } else {
             let json = serde_json::to_string(data).expect("JSON values serialize");
             let mut jar = CookieJar::new();
-            jar.private_mut(key).add(Cookie::new(SESSION_COOKIE, json));
-            let mut cookie = jar.get(SESSION_COOKIE).expect("just added").clone();
+            jar.private_mut(key).add(Cookie::new(name.clone(), json));
+            let mut cookie = jar.get(&name).expect("just added").clone();
             if data.get(PERSISTENT_KEY) == Some(&Value::Bool(true)) {
                 let expires_at = data.get(EXPIRES_AT_KEY).and_then(Value::as_i64).unwrap_or(0);
                 cookie.set_max_age(cookie::time::Duration::seconds(expires_at.saturating_sub(crate::now()).max(0)));

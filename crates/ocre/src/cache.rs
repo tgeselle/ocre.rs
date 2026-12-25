@@ -60,7 +60,7 @@ use std::{fmt, time::Duration};
 
 use axum::{
     extract::FromRequestParts,
-    http::{HeaderValue, Method, StatusCode, header, request::Parts},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header, request::Parts},
     response::{IntoResponse, IntoResponseParts, Response, ResponseParts},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -68,7 +68,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Result};
 
-pub use crate::runtime::cache::{clear, delete, fetch, read, write};
+pub use crate::runtime::cache::{clear, delete, edge_delete, edge_fetch, fetch, read, write};
 #[cfg(feature = "html")]
 #[cfg_attr(docsrs, doc(cfg(feature = "html")))]
 pub use crate::runtime::cache::{fragment, fragments};
@@ -382,6 +382,55 @@ pub(crate) fn query_key(binding: &str, sql: &str, params: &[crate::Param]) -> St
     format!("{binding}\u{0}{sql}\u{0}{params:?}")
 }
 
+/// Checks that `url` is an absolute `http://` or `https://` URL for [`edge_fetch`] / [`edge_delete`].
+pub(crate) fn check_edge_url(url: &str) -> Result<()> {
+    let valid = (url.starts_with("https://") || url.starts_with("http://"))
+        && url.split_once("://").is_some_and(|(_, rest)| !rest.is_empty() && !rest.starts_with('/'));
+    if !valid {
+        return Err(Error::internal(format!(
+            "edge cache key `{url}` must be an absolute http(s):// URL. Fix: pass `ocre::url(&ctx, path)?`"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether a response may be stored in Cloudflare's edge cache (`caches.default`).
+///
+/// Only `200 OK` responses without `Set-Cookie`, without `Vary: *`, and with a
+/// public positive TTL (`s-maxage > 0` or `max-age > 0` in `CDN-Cache-Control`
+/// or `Cache-Control`, and neither `private`, `no-store` nor `no-cache`) qualify.
+pub(crate) fn is_edge_cacheable(status: StatusCode, headers: &HeaderMap) -> bool {
+    if status != StatusCode::OK || headers.contains_key(header::SET_COOKIE) {
+        return false;
+    }
+    if headers
+        .get_all(header::VARY)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|vary| vary.split(',').any(|token| token.trim() == "*"))
+    {
+        return false;
+    }
+    let cdn = headers.get("cdn-cache-control").and_then(|value| value.to_str().ok());
+    let cc = headers.get(header::CACHE_CONTROL).and_then(|value| value.to_str().ok());
+    let Some(policy) = cdn.or(cc) else {
+        return false;
+    };
+    let (mut max_age, mut s_maxage) = (0u64, 0u64);
+    for raw in policy.split(',') {
+        let directive = raw.trim().to_ascii_lowercase();
+        if matches!(directive.as_str(), "private" | "no-store" | "no-cache") {
+            return false;
+        }
+        if let Some(secs) = directive.strip_prefix("s-maxage=").and_then(|v| v.parse::<u64>().ok()) {
+            s_maxage = secs;
+        } else if let Some(secs) = directive.strip_prefix("max-age=").and_then(|v| v.parse::<u64>().ok()) {
+            max_age = secs;
+        }
+    }
+    s_maxage > 0 || max_age > 0
+}
+
 /// A `Cache-Control` response header, built from one of four policies.
 ///
 /// Add it to a response tuple: `(CacheControl::public(Duration::from_secs(300)), Html(page))`.
@@ -416,7 +465,11 @@ pub(crate) fn query_key(binding: &str, sql: &str, params: &[crate::Param]) -> St
 pub struct CacheControl {
     kind: Kind,
     max_age: u64,
+    s_maxage: Option<u64>,
     stale_while_revalidate: Option<u64>,
+    stale_if_error: Option<u64>,
+    must_revalidate: bool,
+    immutable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,6 +481,18 @@ enum Kind {
 }
 
 impl CacheControl {
+    fn of(kind: Kind, max_age: u64) -> Self {
+        Self {
+            kind,
+            max_age,
+            s_maxage: None,
+            stale_while_revalidate: None,
+            stale_if_error: None,
+            must_revalidate: false,
+            immutable: false,
+        }
+    }
+
     /// A `no-store` policy: never keep a copy (pages with secrets, one-time tokens).
     ///
     /// # Examples
@@ -436,7 +501,7 @@ impl CacheControl {
     /// assert_eq!(ocre::cache::CacheControl::no_store().to_string(), "no-store");
     /// ```
     pub fn no_store() -> Self {
-        Self { kind: Kind::NoStore, max_age: 0, stale_while_revalidate: None }
+        Self::of(Kind::NoStore, 0)
     }
 
     /// A `private, no-cache` policy: the browser keeps a copy but asks every time.
@@ -451,7 +516,7 @@ impl CacheControl {
     /// assert_eq!(ocre::cache::CacheControl::no_cache().to_string(), "private, no-cache");
     /// ```
     pub fn no_cache() -> Self {
-        Self { kind: Kind::NoCache, max_age: 0, stale_while_revalidate: None }
+        Self::of(Kind::NoCache, 0)
     }
 
     /// A `private, max-age=N` policy: the browser reuses its copy for `max_age` without asking.
@@ -466,16 +531,16 @@ impl CacheControl {
     /// assert_eq!(ocre::cache::CacheControl::private(Duration::from_secs(60)).to_string(), "private, max-age=60");
     /// ```
     pub fn private(max_age: Duration) -> Self {
-        Self { kind: Kind::Private, max_age: max_age.as_secs(), stale_while_revalidate: None }
+        Self::of(Kind::Private, max_age.as_secs())
     }
 
     /// A `public, max-age=N` policy: browsers **and Cloudflare** may reuse it for every visitor.
     ///
     /// Only for responses identical for everyone: no session data, no locale
-    /// unless it is in the path. With Workers Cache enabled (`cache: { enabled:
-    /// true }` in `worker` of cloudflare.config.ts) such responses are served without running the
-    /// Worker (no CPU, but each hit still counts toward the free plan's 100,000
-    /// requests a day). `max_age` is truncated to whole seconds.
+    /// unless it is in the path. Pair with [`s_maxage`](Self::s_maxage) or
+    /// [`for_cdn`](Self::for_cdn) for custom domains, or [`edge_fetch`] to
+    /// cache dynamic responses at the edge without enabling Workers Cache on
+    /// static assets. `max_age` is truncated to whole seconds.
     ///
     /// # Examples
     ///
@@ -484,7 +549,26 @@ impl CacheControl {
     /// assert_eq!(ocre::cache::CacheControl::public(Duration::from_secs(3600)).to_string(), "public, max-age=3600");
     /// ```
     pub fn public(max_age: Duration) -> Self {
-        Self { kind: Kind::Public, max_age: max_age.as_secs(), stale_while_revalidate: None }
+        Self::of(Kind::Public, max_age.as_secs())
+    }
+
+    /// Sets `s-maxage=N`, overriding `max-age` for shared caches (CDNs, [`edge_fetch`]) while browsers keep `max-age`.
+    ///
+    /// Only applies to [`public`](Self::public) policies; ignored by
+    /// `private`, `no_cache` and `no_store`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use ocre::cache::CacheControl;
+    ///
+    /// let policy = CacheControl::public(Duration::from_secs(60)).s_maxage(Duration::from_secs(3600));
+    /// assert_eq!(policy.to_string(), "public, max-age=60, s-maxage=3600");
+    /// assert_eq!(CacheControl::private(Duration::from_secs(60)).s_maxage(Duration::from_secs(3600)).to_string(), "private, max-age=60");
+    /// ```
+    pub fn s_maxage(self, ttl: Duration) -> Self {
+        Self { s_maxage: Some(ttl.as_secs()), ..self }
     }
 
     /// Adds `stale-while-revalidate`, serving the old copy for up to `window` while fetching a new one.
@@ -506,6 +590,78 @@ impl CacheControl {
     pub fn stale_while_revalidate(self, window: Duration) -> Self {
         Self { stale_while_revalidate: Some(window.as_secs()), ..self }
     }
+
+    /// Adds `stale-if-error`, serving a stale copy for up to `window` when the origin answers a 5xx error.
+    ///
+    /// Ignored by [`no_store`](Self::no_store) and [`no_cache`](Self::no_cache).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use ocre::cache::CacheControl;
+    ///
+    /// let policy = CacheControl::public(Duration::from_secs(300)).stale_if_error(Duration::from_secs(86_400));
+    /// assert_eq!(policy.to_string(), "public, max-age=300, stale-if-error=86400");
+    /// ```
+    pub fn stale_if_error(self, window: Duration) -> Self {
+        Self { stale_if_error: Some(window.as_secs()), ..self }
+    }
+
+    /// Adds `must-revalidate`, forbidding caches from serving a stale copy without checking the origin.
+    ///
+    /// Ignored by [`no_store`](Self::no_store) and [`no_cache`](Self::no_cache).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use ocre::cache::CacheControl;
+    ///
+    /// assert_eq!(CacheControl::public(Duration::ZERO).must_revalidate().to_string(), "public, max-age=0, must-revalidate");
+    /// ```
+    pub fn must_revalidate(self) -> Self {
+        Self { must_revalidate: true, ..self }
+    }
+
+    /// Adds `immutable`, telling browsers a fresh copy will never change (for fingerprinted URLs).
+    ///
+    /// Ignored by [`no_store`](Self::no_store) and [`no_cache`](Self::no_cache).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use ocre::cache::CacheControl;
+    ///
+    /// assert_eq!(CacheControl::public(Duration::from_secs(31_536_000)).immutable().to_string(), "public, max-age=31536000, immutable");
+    /// ```
+    pub fn immutable(self) -> Self {
+        Self { immutable: true, ..self }
+    }
+
+    /// Emits this policy as a `CDN-Cache-Control` header (RFC 9213) instead of `Cache-Control`.
+    ///
+    /// Lets browsers keep a short `Cache-Control` while Cloudflare caches the
+    /// response longer at the edge on a custom domain (and allows
+    /// `stale-while-revalidate` without `s-maxage`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use axum::response::IntoResponse;
+    /// use ocre::cache::CacheControl;
+    ///
+    /// let browser = CacheControl::public(Duration::from_secs(60));
+    /// let edge = CacheControl::public(Duration::from_secs(3600)).stale_while_revalidate(Duration::from_secs(86_400)).for_cdn();
+    /// let response = (browser, edge, "page").into_response();
+    /// assert_eq!(response.headers()["cache-control"], "public, max-age=60");
+    /// assert_eq!(response.headers()["cdn-cache-control"], "public, max-age=3600, stale-while-revalidate=86400");
+    /// ```
+    pub fn for_cdn(self) -> CdnCacheControl {
+        CdnCacheControl(self)
+    }
 }
 
 impl fmt::Display for CacheControl {
@@ -517,10 +673,24 @@ impl fmt::Display for CacheControl {
             Kind::Public => "public",
         };
         write!(f, "{scope}, max-age={}", self.max_age)?;
-        match self.stale_while_revalidate {
-            Some(window) => write!(f, ", stale-while-revalidate={window}"),
-            None => Ok(()),
+        if self.kind == Kind::Public
+            && let Some(s_maxage) = self.s_maxage
+        {
+            write!(f, ", s-maxage={s_maxage}")?;
         }
+        if let Some(window) = self.stale_while_revalidate {
+            write!(f, ", stale-while-revalidate={window}")?;
+        }
+        if let Some(window) = self.stale_if_error {
+            write!(f, ", stale-if-error={window}")?;
+        }
+        if self.must_revalidate {
+            f.write_str(", must-revalidate")?;
+        }
+        if self.immutable {
+            f.write_str(", immutable")?;
+        }
+        Ok(())
     }
 }
 
@@ -530,6 +700,29 @@ impl IntoResponseParts for CacheControl {
     fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
         let value = HeaderValue::from_str(&self.to_string()).expect("Cache-Control values are ASCII");
         res.headers_mut().insert(header::CACHE_CONTROL, value);
+        Ok(res)
+    }
+}
+
+/// A `CDN-Cache-Control` response header (RFC 9213), built with [`CacheControl::for_cdn`].
+///
+/// Honored by Cloudflare's edge cache on custom domains while leaving the
+/// browser's `Cache-Control` policy separate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CdnCacheControl(CacheControl);
+
+impl fmt::Display for CdnCacheControl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl IntoResponseParts for CdnCacheControl {
+    type Error = std::convert::Infallible;
+
+    fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
+        let value = HeaderValue::from_str(&self.0.to_string()).expect("CDN-Cache-Control values are ASCII");
+        res.headers_mut().insert(HeaderName::from_static("cdn-cache-control"), value);
         Ok(res)
     }
 }

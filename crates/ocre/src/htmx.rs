@@ -27,7 +27,7 @@ use axum::{
 /// }
 /// # let _ = like;
 /// ```
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Htmx(pub bool);
 
 impl<S: Send + Sync> FromRequestParts<S> for Htmx {

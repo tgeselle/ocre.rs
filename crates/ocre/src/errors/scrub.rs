@@ -51,6 +51,7 @@ const SECRET_PARAMS: &[&str] = &[
 /// | `password=`, `token=`, `key=`, `signature=`... query values | `<name>=[secret]` |
 /// | email addresses | `[email]` |
 /// | UUIDs | `[id]` |
+/// | D1 error references (`reference = <id>`) | `reference = [ref]` |
 /// | runs of 32 or more letters and digits (tokens, digests) | `[secret]` |
 /// | durations (`12 ms`, `3.5s`, `40µs`) | `[n]ms`, `[n]s`, `[n]µs` |
 ///
@@ -64,6 +65,7 @@ const SECRET_PARAMS: &[&str] = &[
 /// assert_eq!(scrub("Authorization: Bearer eyJ.abc/def="), "Authorization: [secret]");
 /// assert_eq!(scrub("no user ada.l+x@example.co.uk"), "no user [email]");
 /// assert_eq!(scrub("video 0b9c2f44-1d2e-4f7a-9c3b-2a1b0c9d8e7f gone"), "video [id] gone");
+/// assert_eq!(scrub("D1_ERROR: internal error; reference = 1a2b3c4d5e6f7g8h9i0j"), "D1_ERROR: internal error; reference = [ref]");
 /// assert_eq!(scrub("GET /reset?token=abc123&x=1 took 12.5 ms"), "GET /reset?token=[secret]&x=1 took [n]ms");
 /// ```
 pub fn scrub(text: &str) -> String {
@@ -71,6 +73,7 @@ pub fn scrub(text: &str) -> String {
     let text = params(&text);
     let text = emails(&text);
     let text = uuids(&text);
+    let text = references(&text);
     let text = tokens(&text);
     durations(&text)
 }
@@ -251,6 +254,23 @@ fn uuids(text: &str) -> String {
                 n = end;
             }
             chars.get(n).is_none_or(|c| !word(*c)).then_some(n)
+        },
+    )
+}
+
+/// Cloudflare D1 error references (`reference = <id>`) -> `reference = [ref]`.
+fn references(text: &str) -> String {
+    const LABEL: &str = "reference = ";
+    replace(
+        text,
+        |_| "reference = [ref]".to_owned(),
+        |chars, i| {
+            if !boundary(chars, i) || !starts_with(chars, i, LABEL) {
+                return None;
+            }
+            let start = i + LABEL.len();
+            let end = run(chars, start, |c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            (end - start >= 8).then_some(end)
         },
     )
 }

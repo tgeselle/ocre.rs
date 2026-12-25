@@ -1,7 +1,12 @@
 use std::{sync::Arc, time::Duration};
 
+use axum::{
+    body::Body,
+    http::{HeaderName, HeaderValue, StatusCode},
+    response::Response,
+};
 use serde::{Serialize, de::DeserializeOwned};
-use worker::{Env, KvError, KvStore, send::SendFuture};
+use worker::{Cache, CacheDeletionOutcome, Env, Headers, KvError, KvStore, send::SendFuture};
 
 use super::{Ctx, ctx::Memo};
 #[cfg(feature = "html")]
@@ -9,8 +14,8 @@ use crate::cache::{Fragment, fragment_key};
 use crate::{
     Error, Result,
     cache::{
-        CACHE_BINDING, LOG_PREFIX, STORE_VAR, Store, binding_error, check_key, decode, encode, log_failure, store_kind,
-        ttl_seconds,
+        CACHE_BINDING, LOG_PREFIX, STORE_VAR, Store, binding_error, check_edge_url, check_key, decode, encode,
+        is_edge_cacheable, log_failure, store_kind, ttl_seconds,
     },
 };
 
@@ -520,4 +525,167 @@ where
         }
         Ok(fragments)
     })
+}
+
+/// Largest response body buffered into [`edge_fetch`]: 4 MiB.
+const MAX_EDGE_BODY: usize = 4 * 1024 * 1024;
+
+/// Caches a dynamic `Response` in Cloudflare's edge cache (`caches.default`) on custom domains.
+///
+/// On a custom domain, a hit returns the cached response from the local
+/// Cloudflare PoP without running `compute` (saving D1 reads and CPU). On
+/// `*.workers.dev` and in local development without a custom zone, Cloudflare's
+/// `caches.default` is a safe no-op: `compute` runs as usual and nothing fails.
+/// Unlike Workers Cache (`cache: { enabled: true }`), this only runs for
+/// handlers that call it and never charges Workers Static Assets in `public/`.
+///
+/// Safety rules:
+/// - Only `200 OK` responses without `Set-Cookie`, without `Vary: *`, and with
+///   a public positive TTL (`CacheControl::public(...).s_maxage(...)` or
+///   `CacheControl::public(...).for_cdn()`) are stored.
+/// - With [`STORE_VAR`](crate::cache::STORE_VAR) set to `"null"` (`ocre dev --no-cache`),
+///   the cache is bypassed and `compute` always runs.
+/// - Edge cache read/write failures are logged with [`LOG_PREFIX`](crate::cache::LOG_PREFIX)
+///   and never break the response.
+///
+/// `url` is the canonical `https://...` cache key (e.g. `ocre::url(&ctx, &uri.to_string())?`).
+///
+/// # Free plan
+///
+/// No KV binding or KV writes needed; still counts as 1 Worker request per hit.
+/// For >100k views/day on the free plan, pre-render static pages into `public/`
+/// with [`crate::prerender`] so they bypass the Worker altogether.
+///
+/// # Errors
+///
+/// - [`Error::Internal`] when `url` is not an absolute `http(s)://` URL or
+///   `CACHE_STORE` has an invalid value.
+/// - Any error returned by `compute`.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::time::Duration;
+/// use axum::{extract::State, http::Uri, response::{IntoResponse, Response}};
+/// use ocre::{Ctx, Result, cache::{self, CacheControl}};
+///
+/// async fn article(State(ctx): State<Ctx>, uri: Uri) -> Result<Response> {
+///     let key = ocre::url(&ctx, &uri.to_string())?;
+///     cache::edge_fetch(&ctx, &key, || async {
+///         let policy = CacheControl::public(Duration::from_secs(60)).s_maxage(Duration::from_secs(3600));
+///         Ok((policy, "<h1>Article</h1>").into_response())
+///     })
+///     .await
+/// }
+/// # let _ = article;
+/// ```
+pub fn edge_fetch<F, Fut>(
+    ctx: &Ctx,
+    url: &str,
+    compute: F,
+) -> impl Future<Output = Result<Response>> + Send + use<F, Fut>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Response>>,
+{
+    let env = ctx.env().clone();
+    let url = url.to_owned();
+    SendFuture::new(async move {
+        check_edge_url(&url)?;
+        let kind = env.var(STORE_VAR).ok().map(|value| value.to_string());
+        if store_kind(kind.as_deref())? == Store::Null {
+            return compute().await;
+        }
+        let cache = Cache::default();
+        match cache.get(url.as_str(), false).await {
+            Ok(Some(hit)) => match from_worker_response(hit).await {
+                Ok(response) => return Ok(response),
+                Err(err) => log_failure("edge read", &url, &err),
+            },
+            Ok(None) => {}
+            Err(err) => log_failure("edge read", &url, &err),
+        }
+        let response = compute().await?;
+        if !is_edge_cacheable(response.status(), response.headers()) {
+            return Ok(response);
+        }
+        let (parts, body) = response.into_parts();
+        let Ok(bytes) = axum::body::to_bytes(body, MAX_EDGE_BODY).await else {
+            return Err(Error::internal("edge cache response body could not be read"));
+        };
+        if let Ok(cached) = to_worker_response(parts.status, &parts.headers, bytes.to_vec())
+            && let Err(err) = cache.put(url.as_str(), cached).await
+        {
+            log_failure("edge write", &url, &err);
+        }
+        Ok(Response::from_parts(parts, Body::from(bytes)))
+    })
+}
+
+/// Removes `url` from the local Cloudflare PoP's edge cache (`caches.default`), returning whether an entry existed.
+///
+/// Safe no-op (`Ok(false)`) on `*.workers.dev` and when `CACHE_STORE=null`.
+/// Note that Cloudflare's Cache API is scoped to the PoP serving the request.
+///
+/// # Errors
+///
+/// [`Error::Internal`] when `url` is not an absolute `http(s)://` URL or
+/// `CACHE_STORE` has an invalid value.
+///
+/// # Examples
+///
+/// ```no_run
+/// use ocre::{Ctx, Result, cache};
+///
+/// async fn purge(ctx: &Ctx, slug: &str) -> Result<bool> {
+///     let key = ocre::url(ctx, &format!("/articles/{slug}"))?;
+///     cache::edge_delete(ctx, &key).await
+/// }
+/// # let _ = purge;
+/// ```
+pub fn edge_delete(ctx: &Ctx, url: &str) -> impl Future<Output = Result<bool>> + Send + use<> {
+    let env = ctx.env().clone();
+    let url = url.to_owned();
+    SendFuture::new(async move {
+        check_edge_url(&url)?;
+        let kind = env.var(STORE_VAR).ok().map(|value| value.to_string());
+        if store_kind(kind.as_deref())? == Store::Null {
+            return Ok(false);
+        }
+        match Cache::default().delete(url.as_str(), false).await {
+            Ok(CacheDeletionOutcome::Success) => Ok(true),
+            Ok(CacheDeletionOutcome::ResponseNotFound) => Ok(false),
+            Err(err) => {
+                log_failure("edge delete", &url, &err);
+                Ok(false)
+            }
+        }
+    })
+}
+
+fn to_worker_response(
+    status: StatusCode,
+    headers: &axum::http::HeaderMap,
+    bytes: Vec<u8>,
+) -> worker::Result<worker::Response> {
+    let worker_headers = Headers::new();
+    for (name, value) in headers {
+        if let Ok(value) = value.to_str() {
+            worker_headers.append(name.as_str(), value)?;
+        }
+    }
+    Ok(worker::Response::from_bytes(bytes)?.with_status(status.as_u16()).with_headers(worker_headers))
+}
+
+async fn from_worker_response(mut cached: worker::Response) -> worker::Result<Response> {
+    let status = StatusCode::from_u16(cached.status_code()).unwrap_or(StatusCode::OK);
+    let bytes = cached.bytes().await?;
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = status;
+    for (name, value) in cached.headers() {
+        if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(&value)) {
+            response.headers_mut().append(name, value);
+        }
+    }
+    Ok(response)
 }

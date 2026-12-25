@@ -384,7 +384,7 @@ impl Budget {
     /// Takes `calls` from the budget when that many are left; `false` (and nothing taken) otherwise.
     pub fn take(&self, calls: u32) -> bool {
         use std::sync::atomic::Ordering;
-        self.left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(calls)).is_ok()
+        self.left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(calls)).is_ok()
     }
 
     /// The calls not taken yet.

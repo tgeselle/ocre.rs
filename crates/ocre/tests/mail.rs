@@ -314,4 +314,7 @@ fn provider_errors_name_the_fix() {
     assert!(other.contains("(500: {})") && other.contains("api-reference/errors"), "{other}");
     let cloudflare = internal(cloudflare_error("E_SENDER_NOT_VERIFIED: no"));
     assert!(cloudflare.contains("(E_SENDER_NOT_VERIFIED: no)") && cloudflare.contains("Workers Paid plan"));
+    assert!(is_suppressed(&cloudflare_error("E_RECIPIENT_SUPPRESSED: bounced")));
+    assert!(!is_suppressed(&cloudflare_error("E_INTERNAL_SERVER_ERROR")));
+    assert!(!is_suppressed(&Error::NotFound));
 }

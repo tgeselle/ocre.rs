@@ -114,7 +114,7 @@ pub const GOOGLE: Provider = Provider {
 /// ```
 /// assert_eq!(ocre::oauth::PROVIDERS.len(), 2);
 /// ```
-pub const PROVIDERS: [&Provider; 2] = [&GITHUB, &GOOGLE];
+pub const PROVIDERS: &[&Provider] = &[&GITHUB, &GOOGLE];
 
 /// The provider called `name` (`"github"`, `"google"`), if Ocre knows it.
 ///
@@ -125,7 +125,7 @@ pub const PROVIDERS: [&Provider; 2] = [&GITHUB, &GOOGLE];
 /// assert_eq!(ocre::oauth::provider("myspace"), None);
 /// ```
 pub fn provider(name: &str) -> Option<&'static Provider> {
-    PROVIDERS.into_iter().find(|provider| provider.name == name)
+    PROVIDERS.iter().copied().find(|provider| provider.name == name)
 }
 
 /// A PKCE pair (RFC 7636, `S256`): keep the verifier in the session, send the challenge.

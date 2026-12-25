@@ -100,6 +100,8 @@ fn empty_parts_and_multiparts_without_boundary() {
     assert_eq!(message.text.as_deref(), Some("body"), "the empty last part is ignored");
     let message = Message::parse(b"Content-Type: multipart/mixed\n\n--b\n\ntext\n--b--\n");
     assert_eq!(message, Message { headers: message.headers.clone(), ..Message::default() });
+    let no_match = Message::parse(b"Content-Type: multipart/mixed; boundary=b\n\njust preamble, no delimiter\n");
+    assert_eq!(no_match.text, None);
 }
 
 #[test]

@@ -2,8 +2,8 @@
 //! R2's binding and its S3 API): which errors qualify, which statements may
 //! run again, and the backoff between attempts.
 //!
-//! A call runs at most [`RETRIES`] more times, after about 100 ms then
-//! 400 ms (jittered). Each retry is one more subrequest (50 per invocation
+//! A call runs at most [`RETRIES`] more times, after about 200 ms then
+//! 800 ms (jittered). Each retry is one more subrequest (50 per invocation
 //! on the free plan, 1,000 on paid plans).
 
 use std::time::Duration;
@@ -58,10 +58,10 @@ pub(crate) fn s3_retryable(result: &crate::Result<crate::http::Response>) -> boo
     }
 }
 
-/// The wait before retry `retry` (1 or 2): about 100 ms then 400 ms, between
+/// The wait before retry `retry` (1 or 2): about 200 ms then 800 ms, between
 /// half and one and a half times that, by `random`.
 pub(crate) fn backoff(retry: u32, random: u8) -> Duration {
-    let base = 100 * 4u64.pow(retry.saturating_sub(1));
+    let base = 200 * 4u64.pow(retry.saturating_sub(1));
     Duration::from_millis(base / 2 + base * u64::from(random) / 256)
 }
 

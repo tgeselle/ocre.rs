@@ -224,7 +224,9 @@ fn finish_reports_internal_errors_and_shows_details_only_in_development() {
     timings.record("SELECT 1", 2.0);
     let reporter = Reporter::default();
 
-    let page = block_on(finish(internal("text/html", "<h1>500</h1>"), &details(true), &reporter, &timings, 9.0, true));
+    let mut with_route = internal("text/html", "<h1>500</h1>");
+    with_route.extensions_mut().insert(MatchedRoute("GET /posts/{id}".into()));
+    let page = block_on(finish(with_route, &details(true), &reporter, &timings, 9.0, true));
     assert_eq!(page.headers()["x-request-id"], "r1");
     assert_eq!(page.headers()["server-timing"], "db;dur=2;desc=\"1 query\", total;dur=9");
     assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
@@ -233,6 +235,7 @@ fn finish_reports_internal_errors_and_shows_details_only_in_development() {
     let report = &reporter.take()[0];
     assert_eq!((report.source.as_str(), report.handled), ("ocre.request", false));
     assert_eq!(report.context["path"], "/posts");
+    assert_eq!(report.context["route"], "GET /posts/{id}");
 
     let body = r#"{"error":{"status":500,"message":"Internal server error"}}"#;
     let api = block_on(finish(internal("application/json", body), &details(true), &reporter, &timings, 9.0, true));
@@ -262,6 +265,12 @@ fn finish_reports_internal_errors_and_shows_details_only_in_development() {
     let redirect = axum::response::IntoResponse::into_response(axum::response::Redirect::to("/posts/1"));
     let redirect = block_on(finish(redirect, &details(true), &reporter, &timings, 1.0, true));
     assert_eq!(redirect.headers()["location"], "/posts/1");
+
+    // An unheaderable request_id is skipped cleanly.
+    let mut bad_id = details(false);
+    bad_id.request_id = "bad\nid".into();
+    let res = block_on(finish(axum::response::Response::default(), &bad_id, &reporter, &timings, 1.0, false));
+    assert!(res.headers().get("x-request-id").is_none());
 }
 
 #[test]

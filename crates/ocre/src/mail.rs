@@ -219,7 +219,8 @@ pub(crate) fn absolute_url(base: Option<String>, path: &str) -> Result<String> {
 /// assert_eq!(email.html.as_deref(), Some("<a href=\"https://example.com/reset/abc\">Reset your password</a>"));
 /// assert_eq!(email.reply_to.as_deref(), Some("support@example.com"));
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Email {
     /// Sender, when not `MAIL_FROM`: `billing@example.com` or `Billing <billing@example.com>`,
     /// on a domain verified with the provider.
@@ -269,7 +270,7 @@ pub struct Email {
 /// assert_eq!((file.filename.as_str(), file.content_type.as_str(), file.content_id.as_deref()),
 ///            ("invoice.pdf", "application/pdf", None));
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
     /// File name shown by mail clients, `invoice.pdf`.
     pub filename: String,
@@ -915,6 +916,25 @@ pub(crate) fn resend_error(status: u16, body: &str) -> Error {
         _ => "see https://resend.com/docs/api-reference/errors",
     };
     Error::internal(format!("Resend did not send the email ({status}: {message}). Fix: {fix}"))
+}
+
+/// Whether `err` is a permanent recipient refusal from the mail provider
+/// (e.g. Cloudflare Email Service's `E_RECIPIENT_SUPPRESSED` after a bounce or
+/// spam report) that will never succeed on retry.
+///
+/// [`jobs::consume`](crate::jobs::consume) uses this to acknowledge and drop
+/// suppressed [`deliver_later`] emails with a `warn` log instead of retrying
+/// them and filing 500 error reports.
+///
+/// # Examples
+///
+/// ```
+/// let err = ocre::Error::internal("Cloudflare Email Service did not send the email (E_RECIPIENT_SUPPRESSED: bounced)");
+/// assert!(ocre::mail::is_suppressed(&err));
+/// assert!(!ocre::mail::is_suppressed(&ocre::Error::internal("E_INTERNAL_SERVER_ERROR")));
+/// ```
+pub fn is_suppressed(err: &Error) -> bool {
+    matches!(err, Error::Internal(message) if message.contains("E_RECIPIENT_SUPPRESSED"))
 }
 
 /// Error for a failed `send_email` binding call.

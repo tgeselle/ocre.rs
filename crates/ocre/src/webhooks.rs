@@ -196,7 +196,7 @@ pub(crate) fn refused_addresses(host: &str, addresses: &[IpAddr]) -> Option<Erro
 pub(crate) fn delivery_request(url: &str, secret: &str, id: &str, body: Vec<u8>, now: i64) -> Result<http::Request> {
     let signature = sign_standard(secret, id, now, &body)?;
     Ok(http::Request::post(url.trim())
-        .header("user-agent", "Ocre-Webhooks/1")
+        .header("user-agent", "Webhooks/1")
         .header("webhook-id", id)
         .header("webhook-timestamp", &now.to_string())
         .header("webhook-signature", &signature)

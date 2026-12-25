@@ -29,6 +29,7 @@ use tower_service::Service;
 /// assert_eq!(Browser::detect("curl/8.7.1"), None);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Browser {
     /// Google Chrome and Chromium (`Chrome/`, `CriOS/` on iOS).
     Chrome,

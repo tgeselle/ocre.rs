@@ -14,6 +14,7 @@ use std::fmt::Write as _;
 /// assert_eq!(thumb.path("/photos/1/image"), "/cdn-cgi/image/width=200,height=200,fit=cover,format=auto/photos/1/image");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Fit {
     /// Like `Contain`, but never enlarges a smaller image (Active Storage's `resize_to_limit`).
     ScaleDown,

@@ -321,6 +321,45 @@ pub fn optional_json_from_sql<'de, D: serde::Deserializer<'de>>(
     <Option<serde_json::Value> as serde::Deserialize>::deserialize(deserializer)?.map(parse_json_text).transpose()
 }
 
+/// Deserializes a JSON column (the JSON text D1 returns, or an already-parsed JSON value) into any typed `T`.
+///
+/// Use it as `#[serde(deserialize_with = "ocre::json_from_sql_as")]` on a typed
+/// struct field when you want a Rust struct rather than [`serde_json::Value`].
+///
+/// # Errors
+///
+/// Fails with the deserializer's error when the column is not valid JSON for `T`.
+///
+/// # Examples
+///
+/// ```
+/// use serde::Deserialize;
+///
+/// #[derive(Debug, Deserialize, PartialEq)]
+/// struct Meta {
+///     views: u64,
+/// }
+///
+/// #[derive(Deserialize)]
+/// struct Row {
+///     #[serde(deserialize_with = "ocre::json_from_sql_as")]
+///     meta: Meta,
+/// }
+///
+/// let row: Row = serde_json::from_str(r#"{"meta": "{\"views\":42}"}"#).unwrap();
+/// assert_eq!(row.meta, Meta { views: 42 });
+/// let cached: Row = serde_json::from_str(r#"{"meta": {"views": 7}}"#).unwrap();
+/// assert_eq!(cached.meta, Meta { views: 7 });
+/// ```
+pub fn json_from_sql_as<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = json_from_sql(deserializer)?;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
 fn parse_json_text<E: serde::de::Error>(value: serde_json::Value) -> Result<serde_json::Value, E> {
     match value {
         serde_json::Value::String(text) => serde_json::from_str(&text).map_err(E::custom),

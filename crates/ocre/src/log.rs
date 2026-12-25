@@ -94,6 +94,7 @@ pub const LOG_FORMAT: &str = "LOG_FORMAT";
 /// assert_eq!(Level::Info.as_str(), "info");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum Level {
     /// Details for development: SQL statements, request summaries.
     Debug,
@@ -154,6 +155,7 @@ impl Level {
 /// assert_eq!(Format::parse("pretty"), Some(Format::Text));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Format {
     /// One JavaScript object per line, indexed by Workers Logs.
     Json,

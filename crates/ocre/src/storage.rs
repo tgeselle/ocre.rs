@@ -131,8 +131,9 @@ pub use crate::runtime::s3::{
     read_range,
 };
 pub use crate::runtime::storage::{
-    attach_direct_upload, delete, delete_attachments, direct_upload, exists, head, list, presign_get, presign_put,
-    public_url, purge_unattached, read, read_first, serve, serve_redirect, store, store_body, store_bytes,
+    attach_direct_upload, delete, delete_attachments, direct_upload, exists, head, list, presign, presign_get,
+    presign_put, public_url, purge_unattached, read, read_first, serve, serve_redirect, store, store_body, store_bytes,
+    write,
 };
 use crate::{Error, IntoParam, Param, Result, Validator, token::random_bytes};
 pub use analyze::{Analysis, analyze};
@@ -281,7 +282,7 @@ impl Attachment {
 /// let upload = Upload { filename: "notes.txt".into(), content_type: "text/plain".into(), bytes: "hi".into() };
 /// assert_eq!(upload.size(), 2);
 /// ```
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Upload {
     /// File name sent by the browser, cleaned up.
     ///
@@ -767,9 +768,11 @@ pub fn send_data(data: impl Into<Bytes>, filename: &str, content_type: &str, dis
 /// `data-embeds-url` (Action Text attachments). Serve it with [`direct_upload_script`].
 pub const DIRECT_UPLOAD_JS: &str = include_str!("storage/direct_upload.js");
 
-/// Serves [`DIRECT_UPLOAD_JS`] at `GET /ocre/direct-upload.js`: merge it into
+/// Serves [`DIRECT_UPLOAD_JS`] at `GET /direct-upload.js`: merge it into
 /// the routes, then load it in the layout with
-/// `<script src="/ocre/direct-upload.js" defer></script>`.
+/// `<script src="/direct-upload.js" defer></script>`.
+///
+/// Use [`direct_upload_script_at`] to mount it at a different path.
 ///
 /// # Examples
 ///
@@ -783,12 +786,29 @@ pub const DIRECT_UPLOAD_JS: &str = include_str!("storage/direct_upload.js");
 /// # let _ = routes;
 /// ```
 pub fn direct_upload_script<S: Clone + Send + Sync + 'static>() -> axum::Router<S> {
+    direct_upload_script_at("/direct-upload.js")
+}
+
+/// Serves [`DIRECT_UPLOAD_JS`] at `path` (e.g. `"/assets/upload.js"`).
+///
+/// # Examples
+///
+/// ```
+/// use axum::Router;
+/// use ocre::Ctx;
+///
+/// fn routes() -> Router<Ctx> {
+///     Router::new().merge(ocre::storage::direct_upload_script_at("/assets/upload.js"))
+/// }
+/// # let _ = routes;
+/// ```
+pub fn direct_upload_script_at<S: Clone + Send + Sync + 'static>(path: &str) -> axum::Router<S> {
     let script = || async {
         let headers =
             [(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=3600")];
         (headers, DIRECT_UPLOAD_JS)
     };
-    axum::Router::new().route("/ocre/direct-upload.js", axum::routing::get(script))
+    axum::Router::new().route(path, axum::routing::get(script))
 }
 
 fn data_response(data: Bytes, filename: &str, content_type: &str, disposition: Disposition) -> Response {

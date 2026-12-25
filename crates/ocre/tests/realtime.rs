@@ -42,14 +42,12 @@ fn extract(headers: &[(&str, &str)]) -> Result<WebSocketUpgrade, Rejection> {
     block_on(WebSocketUpgrade::from_request_parts(&mut parts, &()))
 }
 
-#[cfg(feature = "html")]
 #[test]
 fn upgrade_extractor_needs_a_websocket_handshake() {
+    use axum::response::IntoResponse;
     assert!(extract(&[("upgrade", "websocket")]).is_ok());
     assert!(extract(&[("upgrade", "WebSocket")]).is_ok());
-    let rejected = extract(&[]).unwrap_err();
-    assert!(matches!(&rejected, Error::BadRequest(message) if message.starts_with("Expected a WebSocket connection")));
-    let response = axum::response::IntoResponse::into_response(rejected);
+    let response = extract(&[]).unwrap_err().into_response();
     assert_eq!(response.status(), 400);
     assert!(body_text(response).contains("Upgrade: websocket"));
 }

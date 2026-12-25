@@ -55,6 +55,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// assert_eq!(find(0).unwrap_err().to_string(), "bad request: id must be positive");
 /// ```
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// 404 Not Found: the record or route does not exist.
     NotFound,
@@ -130,6 +131,30 @@ impl Error {
     /// ```
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::BadRequest(message.into())
+    }
+
+    /// Builds a 409 [`Error::Conflict`] whose message is shown to the user.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let err = ocre::Error::conflict("record was updated by another request");
+    /// assert_eq!(err.to_string(), "conflict: record was updated by another request");
+    /// ```
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::Conflict(message.into())
+    }
+
+    /// Builds a 413 [`Error::PayloadTooLarge`] whose message is shown to the user.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let err = ocre::Error::payload_too_large("file exceeds 10 MB");
+    /// assert_eq!(err.to_string(), "payload too large: file exceeds 10 MB");
+    /// ```
+    pub fn payload_too_large(message: impl Into<String>) -> Self {
+        Self::PayloadTooLarge(message.into())
     }
 
     /// Builds a 500 [`Error::Internal`] whose message is logged, never shown to the user.

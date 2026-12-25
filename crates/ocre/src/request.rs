@@ -132,6 +132,7 @@ pub(crate) fn request_id(headers: &HeaderMap) -> String {
 /// # let _ = show;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Format {
     /// `text/html`: a page.
     Html,

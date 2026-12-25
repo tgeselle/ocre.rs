@@ -81,10 +81,10 @@ pub(crate) fn indexnow_body(base: &str, key: &str, urls: &[String]) -> Option<Va
 /// let html = ocre::seo::json_ld(&json!({
 ///     "@context": "https://schema.org",
 ///     "@type": "Organization",
-///     "name": "PureFrame </script><b>",
+///     "name": "Acme Studio </script><b>",
 /// }));
 /// assert!(html.starts_with("<script type=\"application/ld+json\">{"));
-/// assert!(html.contains("PureFrame \\u003c/script\\u003e\\u003cb\\u003e"));
+/// assert!(html.contains("Acme Studio \\u003c/script\\u003e\\u003cb\\u003e"));
 /// assert_eq!(html.matches("</script>").count(), 1);
 /// ```
 pub fn json_ld(data: &impl Serialize) -> String {
@@ -240,13 +240,13 @@ impl IntoResponse for Sitemap {
 /// ```
 /// use ocre::seo::LlmsTxt;
 ///
-/// let txt = LlmsTxt::new("PureFrame", "AI video upscaling, paid per minute.")
-///     .details("Upload a video, get a free preview, then pay to download the full MP4.")
-///     .link("Pages", "Pricing", "https://pureframe.example/pricing", "per-minute prices")
-///     .link("Pages", "FAQ", "https://pureframe.example/faq", "")
+/// let txt = LlmsTxt::new("Acme Studio", "Video tools, paid per minute.")
+///     .details("Upload a clip, get a free preview, then pay to download the full MP4.")
+///     .link("Pages", "Pricing", "https://acme.example/pricing", "per-minute prices")
+///     .link("Pages", "FAQ", "https://acme.example/faq", "")
 ///     .to_string();
-/// assert!(txt.starts_with("# PureFrame\n\n> AI video upscaling, paid per minute.\n\nUpload a video,"));
-/// let pages = "\n## Pages\n\n- [Pricing](https://pureframe.example/pricing): per-minute prices\n- [FAQ](https://pureframe.example/faq)\n";
+/// assert!(txt.starts_with("# Acme Studio\n\n> Video tools, paid per minute.\n\nUpload a clip,"));
+/// let pages = "\n## Pages\n\n- [Pricing](https://acme.example/pricing): per-minute prices\n- [FAQ](https://acme.example/faq)\n";
 /// assert!(txt.ends_with(pages));
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

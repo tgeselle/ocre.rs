@@ -202,7 +202,7 @@ fn unquote(value: &str) -> String {
 /// assert_eq!(form.text("title"), None);
 /// assert!(form.file("image").is_none());
 /// ```
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MultipartForm {
     fields: Vec<(String, String)>,
     files: Vec<(String, Upload)>,

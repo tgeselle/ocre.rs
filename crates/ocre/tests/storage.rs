@@ -338,8 +338,15 @@ fn referenced_keys_sql_binds_every_key_and_refuses_odd_identifiers() {
 fn the_direct_upload_script_is_served() {
     use tower_service::Service;
     let mut app = direct_upload_script::<()>();
-    let request = axum::http::Request::get("/ocre/direct-upload.js").body(Body::empty()).unwrap();
+    let request = axum::http::Request::get("/direct-upload.js").body(Body::empty()).unwrap();
     let response = crate::support::block_on(app.call(request)).unwrap();
     assert_eq!(response.headers()["content-type"], "text/javascript; charset=utf-8");
-    assert!(crate::support::body_text(response).contains("data-direct-upload-url"));
+    let body = crate::support::body_text(response);
+    assert!(body.contains("data-direct-upload-url"));
+    assert!(!body.to_ascii_lowercase().contains("ocre"), "no framework fingerprint in direct-upload.js");
+
+    let mut custom = direct_upload_script_at::<()>("/assets/upload.js");
+    let request = axum::http::Request::get("/assets/upload.js").body(Body::empty()).unwrap();
+    let response = crate::support::block_on(custom.call(request)).unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }

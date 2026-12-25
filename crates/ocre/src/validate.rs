@@ -52,6 +52,8 @@ impl PartialEq for FieldError {
     }
 }
 
+impl Eq for FieldError {}
+
 impl FieldError {
     /// Builds an error for `field` with `message` (without the field name).
     ///

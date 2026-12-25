@@ -37,6 +37,7 @@ use crate::Result;
 /// assert_eq!(PREVIEWS[0].name, "user/welcome");
 /// ```
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Preview {
     /// `mailer/action`, e.g. `user/welcome`; the page's URL is `/ocre/dev/mailers/preview/<name>`.
     pub name: &'static str,

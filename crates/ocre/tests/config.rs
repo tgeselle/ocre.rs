@@ -156,6 +156,8 @@ fn only_structs_can_be_read() {
 fn the_environment_follows_the_build_profile() {
     assert_eq!(Environment::current(), Environment::Development, "tests are debug builds");
     assert!(Environment::current().is_development());
+    assert!(!Environment::Development.is_production());
+    assert!(Environment::Production.is_production());
     assert_eq!(Environment::Development.as_str(), "development");
     assert_eq!(Environment::Production.as_str(), "production");
     assert_eq!(ConfigError("x".into()).to_string(), "x");
